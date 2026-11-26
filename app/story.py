@@ -37,6 +37,9 @@ class Turn:
     # Com tradução: a ação digitada em português fica em action_raw e a versão em
     # inglês entregue ao formatador fica aqui.
     input_translation: str = ""
+    # Idiomas do texto canônico: Retry pode manter uma ação EN e gerar resultado PT.
+    action_language: str = "en"
+    result_language: str = "en"
     id: str = field(default_factory=new_id)
     created_at: str = field(default_factory=now_iso)
 
@@ -45,7 +48,10 @@ class Turn:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Turn":
-        return _from_dict(cls, data)
+        turn = _from_dict(cls, data)
+        if turn.action_language not in ("en", "pt") or turn.result_language not in ("en", "pt"):
+            raise ValueError("Idioma do turno inválido; use en ou pt.")
+        return turn
 
 
 @dataclass
@@ -62,6 +68,8 @@ class Story:
     # cache das traduções exibidas (chave = hash do texto em inglês).
     sources: dict[str, str] = field(default_factory=dict)
     translations: dict[str, str] = field(default_factory=dict)
+    # Idiomas de contexto, memória e abertura; ausências em saves antigos = inglês.
+    field_languages: dict[str, str] = field(default_factory=dict)
     id: str = field(default_factory=new_id)
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
@@ -108,6 +116,11 @@ class Story:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Story":
         story = _from_dict(cls, {k: v for k, v in data.items() if k not in {"turns", "settings"}})
+        if not isinstance(story.field_languages, dict) or any(
+            key not in ("context", "opening", "memory") or value not in ("en", "pt")
+            for key, value in story.field_languages.items()
+        ):
+            raise ValueError("Idiomas dos campos inválidos; use en ou pt.")
         story.turns = [Turn.from_dict(t) for t in data.get("turns", [])]
         story.settings = StorySettings.from_dict(data.get("settings"))
         return story

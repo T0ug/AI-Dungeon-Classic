@@ -43,22 +43,23 @@ def _first_word(text: str) -> str:
     return match.group(0).lower() if match else ""
 
 
-def format_do(text: str) -> str:
+def format_do(text: str, language: str = "en") -> str:
     text = standardize_punctuation(text).strip()
     if not text:
         raise EmptyActionError("Digite uma ação.")
     if text.startswith('"'):
         # Como no original: começar com aspas é uma fala.
-        return format_say(text)
-    if _first_word(text) not in _SUBJECT_WORDS:
+        return format_say(text, language=language)
+    if language != "pt" and _first_word(text) not in _SUBJECT_WORDS:
         text = "You " + text[0].lower() + text[1:]
     if not _ENDS_SENTENCE_RE.search(text):
         text += "."
-    text = first_to_second_person(text)
+    if language != "pt":
+        text = first_to_second_person(text)
     return f"\n> {text}\n"
 
 
-def format_say(text: str) -> str:
+def format_say(text: str, language: str = "en") -> str:
     """Diferença: o original não punha a fala atrás do marcador ">" (bug em
     play.py: 'You say' era concatenado sem "\\n> "). Aqui a fala usa o mesmo
     marcador das ações e ganha ponto final se não tiver pontuação."""
@@ -70,7 +71,8 @@ def format_say(text: str) -> str:
         raise EmptyActionError("Digite o que seu personagem diz.")
     if text[-1] not in ".!?,;:-":
         text += "."
-    return f'\n> You say "{text}"\n'
+    speaker = "Você diz" if language == "pt" else "You say"
+    return f'\n> {speaker} "{text}"\n'
 
 
 def format_story(text: str) -> str:
@@ -81,12 +83,12 @@ def format_story(text: str) -> str:
     return "\n" + text
 
 
-def format_action(mode: Mode | str, text: str = "") -> str:
+def format_action(mode: Mode | str, text: str = "", language: str = "en") -> str:
     mode = Mode(mode)
     if mode is Mode.DO:
-        return format_do(text)
+        return format_do(text, language=language)
     if mode is Mode.SAY:
-        return format_say(text)
+        return format_say(text, language=language)
     if mode is Mode.STORY:
         return format_story(text)
     if mode is Mode.CONTINUE:

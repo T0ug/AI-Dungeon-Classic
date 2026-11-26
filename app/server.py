@@ -88,6 +88,7 @@ class NewStoryIn(BaseModel):
     model: str | None = Field(None, max_length=200)
     preset: str | None = Field(None, max_length=40)
     language: Literal["en", "pt"] = "en"  # idioma em que contexto/abertura/memória foram escritos
+    narration_language: Literal["en", "pt"] = "en"  # idioma da geração, independente dos campos
     translate: bool = False  # jogar em português (tradução PT↔EN ligada)
     translation_engine: Literal["argos", "llm"] = "argos"
     translation_backend: str = Field("ollama", max_length=40)
@@ -130,6 +131,7 @@ class GenerationIn(BaseModel):
 
 class PromptIn(BaseModel):
     mode: Literal["raw", "chat"] | None = None
+    language: Literal["en", "pt"] | None = None
     system_prompt: str | None = Field(None, max_length=4000)
 
 
@@ -157,6 +159,7 @@ class StoryPatchIn(BaseModel):
     memory: str | None = Field(None, max_length=20000)
     opening: str | None = Field(None, max_length=20000)
     language: Literal["en", "pt"] = "en"
+    canonical: bool = False  # edição explícita do original, sem tradução nem inferência de idioma
 
 
 class TurnEditIn(BaseModel):
@@ -164,6 +167,8 @@ class TurnEditIn(BaseModel):
     result: str | None = Field(None, max_length=20000)
     action_pt: str | None = Field(None, max_length=5000)  # com tradução: substitui o inglês
     result_pt: str | None = Field(None, max_length=20000)
+    action_language: Literal["en", "pt"] | None = None
+    result_language: Literal["en", "pt"] | None = None
     discard_after: bool = False
 
 
@@ -208,8 +213,10 @@ def apply_settings(settings: StorySettings, patch: SettingsIn) -> StorySettings:
             raise ValueError(f"Preset desconhecido: {patch.reset_to_preset}")
         # Trocar de preset não desliga a tradução; o formato do prompt muda junto.
         translation = settings.translation
+        language = settings.prompt.language
         settings = preset_settings(patch.reset_to_preset)
         settings.translation = translation
+        settings.prompt.language = language
     for section in ("inference", "context", "generation", "translation", "prompt"):
         values = getattr(patch, section)
         if values is None:
@@ -219,7 +226,21 @@ def apply_settings(settings: StorySettings, patch: SettingsIn) -> StorySettings:
             setattr(target, key, value)
     if settings.inference.num_predict >= settings.inference.num_ctx:
         raise ValueError("num_predict precisa ser menor que num_ctx.")
+    validate_narration_language(settings)
     return settings
+
+
+def validate_narration_language(settings: StorySettings, backend=None) -> None:
+    if settings.prompt.language not in ("en", "pt"):
+        raise ValueError("Idioma da narração inválido; use en ou pt.")
+    if settings.prompt.language != "pt":
+        return
+    if settings.translation.enabled:
+        raise ValueError("Português direto não usa tradutor. Desligue a tradução ou escolha narração em inglês.")
+    if settings.prompt.mode != "chat":
+        raise ValueError("Português direto exige o formato Chat com instrução e um modelo de chat.")
+    if backend is not None and not hasattr(backend, "complete_chat"):
+        raise ValueError("Este backend não aceita chat; Português direto exige um backend com suporte a chat.")
 
 
 def _join(*messages: str | None) -> str | None:
@@ -479,16 +500,21 @@ def create_app(
             tsettings = TranslationSettings(enabled=body.translate, engine=body.translation_engine,
                                             backend=body.translation_backend, model=body.translation_model)
             texts = {"context": body.context, "opening": body.opening, "memory": body.memory}
-            sources: dict[str, str] = {}
-            if body.language == "pt":
-                sources = {k: v for k, v in texts.items() if v.strip()}
-                texts = {k: tr(tsettings, v, "pt", "en") for k, v in texts.items()}
             story = create_story(
                 body.title, texts["context"], texts["opening"], texts["memory"],
                 model=model, preset=body.preset or suggest_preset(model, body.backend), backend=body.backend,
             )
             story.settings.translation = tsettings
-            story.sources = sources
+            story.settings.prompt.language = body.narration_language
+            validate_narration_language(story.settings, backend_or_400(story.backend))
+            if body.language == "pt" and tsettings.enabled:
+                story.sources = {k: v for k, v in texts.items() if v.strip()}
+                texts = {k: tr(tsettings, v, "pt", "en") for k, v in texts.items()}
+                engine.update_story(story, **texts)
+                field_language = "en"
+            else:
+                field_language = body.language
+            story.field_languages = {name: field_language for name in texts}
             try:
                 report = run_generation(story, lambda: engine.start(story))  # ContextTooLarge sobe antes de salvar
             except BackendError as exc:
@@ -503,6 +529,7 @@ def create_app(
     def act(story_id: str, body: ActIn):
         with exclusive():
             story = storage.load(story_id)
+            validate_narration_language(story.settings, backend_or_400(story.backend))
             text, typed = body.text, None
             if story.settings.translation.enabled and body.mode != "continue" and text.strip():
                 typed = text
@@ -521,6 +548,7 @@ def create_app(
     def retry(story_id: str):
         with exclusive():
             story = storage.load(story_id)
+            validate_narration_language(story.settings, backend_or_400(story.backend))
             report = run_generation(story, lambda: engine.retry(story))
             warning = None
             if report.accepted:
@@ -563,6 +591,7 @@ def create_app(
             if body.model is not None:
                 story.model = body.model.strip()
             story.settings = apply_settings(story.settings, body)
+            validate_narration_language(story.settings, backend_or_400(story.backend))
             story.touch()
             warning = refresh_display(story)
             storage.save(story)
@@ -573,15 +602,22 @@ def create_app(
         """Título, contexto permanente, memória e abertura (em inglês ou português)."""
         with exclusive():
             story = storage.load(story_id)
-            fields = body.model_dump(exclude_none=True, exclude={"language"})
+            fields = body.model_dump(exclude_none=True, exclude={"language", "canonical"})
             for name in ("context", "memory", "opening"):
                 if name not in fields:
                     continue
-                if body.language == "pt" and fields[name].strip():
+                if fields[name] == getattr(story, name) and not body.canonical:
+                    # O formulário pode enviar um campo antigo sem alterá-lo após mudar o idioma.
+                    continue
+                target_language = story.field_languages.get(name, "en")
+                if (not body.canonical and body.language == "pt" and story.settings.translation.enabled
+                        and target_language == "en" and fields[name].strip()):
                     story.sources[name] = fields[name]
                     fields[name] = tr(story.settings.translation, fields[name], "pt", "en")
+                    story.field_languages[name] = "en"
                 else:
                     story.sources.pop(name, None)
+                    story.field_languages[name] = body.language
             warning = engine.update_story(story, **fields)
             warning = _join(warning, refresh_display(story))
             storage.save(story)
@@ -591,12 +627,30 @@ def create_app(
     def edit_turn(story_id: str, turn_id: str, body: TurnEditIn):
         with exclusive():
             story = storage.load(story_id)
+            try:
+                previous = story.turns[story.find_turn(turn_id)]
+            except KeyError:
+                raise TurnNotFound(f"Turno não encontrado: {turn_id}") from None
             action, result = body.action, body.result
+            action_language = body.action_language or previous.action_language
+            result_language = body.result_language or previous.result_language
             if body.action_pt and body.action_pt.strip():
-                action = tr(story.settings.translation, body.action_pt, "pt", "en")
+                if story.settings.translation.enabled and previous.action_language == "en":
+                    action = tr(story.settings.translation, body.action_pt, "pt", "en")
+                    action_language = "en"
+                else:
+                    action, action_language = body.action_pt, "pt"
             if body.result_pt and body.result_pt.strip():
-                result = tr(story.settings.translation, body.result_pt, "pt", "en")
-            engine.edit_turn(story, turn_id, action, result, body.discard_after)
+                if story.settings.translation.enabled and previous.result_language == "en":
+                    result = tr(story.settings.translation, body.result_pt, "pt", "en")
+                    result_language = "en"
+                else:
+                    result, result_language = body.result_pt, "pt"
+            edited = engine.edit_turn(story, turn_id, action, result, body.discard_after)
+            if action is not None:
+                edited.action_language = action_language
+            if result is not None:
+                edited.result_language = result_language
             warning = refresh_display(story)
             storage.save(story)
             return payload(story, error=warning)

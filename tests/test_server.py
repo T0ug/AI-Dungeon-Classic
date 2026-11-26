@@ -233,7 +233,7 @@ def test_backends_models_and_model_switch(tmp_path):
     presets = client.get("/api/presets?model=qwen3:0.6b").json()
     assert presets["suggested"] == "local_chat"
     assert {p["id"] for p in presets["presets"]} == {"classic_2019", "modern_base", "local_chat", "wayfarer",
-                                                     "api_chat"}
+                                                     "api_chat", "qwen35_narrative"}
 
     data = client.post("/api/stories", json={**NEW, "backend": "openai_compat", "model": "qwen3-1.7b-base"}).json()
     story = data["story"]

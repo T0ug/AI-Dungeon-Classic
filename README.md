@@ -9,12 +9,15 @@ Não é um chatbot. No preset Classic 2019, o modelo recebe uma narrativa incomp
 continua (`/api/generate` com `raw: true`, sem system prompt, sem template de chat). Para
 modelos de chat atuais há um **modo chat** opcional (veja "Formato do prompt").
 
-> **Versão 0.6**: núcleo narrativo, testes, interface com
+> **Versão 0.6.2**: núcleo narrativo, testes, interface com
 > Do/Say/Story/Continuar/Tentar de novo/Desfazer/Editar, memória, cenários prontos,
 > carregar e exportar aventuras, painel de depuração, salvamento automático, outros
 > modelos (Ollama, servidores `/v1/completions`, OpenAI, Claude e 9router), Raw Baseline,
 > Strict Player Agency, **jogar em português** com tradução PT↔EN e, na 0.6, **modo chat**
 > para modelos de chat, **tamanho mínimo da resposta** e remoção do raciocínio `<think>`.
+> O preset **Qwen 3.5 — Narrativa (16k)** gera com instrução de narrador, contexto de
+> 16.384 tokens e até 100 turnos dentro do orçamento. A 0.6.2 reduz sua saída para
+> **até 150 tokens** e acrescenta **Português direto**, sem passar por um tradutor.
 
 Há três jeitos de rodar:
 
@@ -56,15 +59,17 @@ Dê dois cliques em `start.bat`. O jogo abre em <http://127.0.0.1:8000> (só nes
 | **Memória** | Fatos que o modelo deve lembrar, escritos como narrativa. Entram logo depois do contexto permanente e nunca saem do prompt. O mesmo diálogo edita o contexto permanente e o título, e mostra quantos tokens o próximo prompt vai usar. |
 | **Carregar** | Lista as aventuras salvas, exporta a atual em texto (.txt) ou JSON e importa um JSON exportado (por exemplo, de outra máquina). **Apagar** manda a aventura para a Lixeira do Windows, de onde dá para restaurar. |
 | **Contexto** | Painel à direita com o que o modelo recebe agora, em texto: contexto permanente, memória, abertura e cada turno, com os tokens de cada trecho. No topo, uma barra de tokens usados e livres. Trechos que ficaram de fora (janela de turnos ou falta de espaço) aparecem recolhidos, com o motivo. Atualiza a cada jogada. |
-| **Modelo / Tradução** (embaixo da caixa de texto, lado a lado) | Troca o modelo do jogo ou o tradutor no meio da aventura. Se o tipo de modelo mudar (por exemplo, de GPT-2 para um modelo de chat), o preset é trocado junto e a tradução continua como estava. |
+| **Modelo / Idioma** (embaixo da caixa de texto, lado a lado) | Troca o modelo do jogo ou escolhe inglês direto, português direto ou tradução no meio da aventura. Se o tipo de modelo mudar (por exemplo, de GPT-2 para um modelo de chat), o preset é trocado junto; a escolha do idioma é mantida quando compatível. |
 | **Modelos** | Três abas. **Modelos locais**: qual Ollama está em uso, modelos instalados (com opção de remover) e downloads com barra de progresso. **Provedores de API**: chaves e endereços de OpenAI, Claude, 9router e `/v1/completions`. **Tradutores**: baixar ou remover o tradutor local. |
-| **Original (EN)** | Com a tradução ligada, mostra o texto em inglês que o modelo vê. |
+| **Texto original** | Com a tradução ligada, mostra o texto que o modelo vê, no idioma em que cada trecho foi salvo. |
 | **Nova aventura** | Cenários prontos (Fantasia, Mistério, Apocalipse, Cyberpunk, Medieval) ou Personalizado. Você escolhe classe, nome e inventário; o contexto e a abertura são montados e continuam editáveis. "Outra abertura" troca a cena inicial. |
 | **Raw baseline** | Mostra, abaixo de cada turno, a saída bruta do modelo antes do pós-processamento. Veja "Raw Baseline" abaixo. |
 | **Depuração** | Prompt exato enviado, resposta bruta e processada, tokens, tokens/s, seed, turnos dentro e fora do contexto, tentativas rejeitadas. "Pré-visualizar próximo prompt" monta o prompt de um Continuar sem chamar o modelo. |
 | **Configurações** | Modelo, backend, preset, formato do prompt (texto puro ou chat, com a instrução de sistema) e todos os parâmetros de inferência, contexto e geração desta aventura. |
 
-Escreva as aventuras em inglês: o modelo foi treinado em inglês.
+Para o GPT-2 do AI Dungeon, escreva em inglês ou ligue a tradução. Com um modelo de chat
+multilíngue, como o Qwen 3.5, você pode escolher **Português direto**. Nesse modo, Do preserva
+o que você escreveu (`observo a porta` vira `> observo a porta.`) e Say usa `> Você diz "..."`.
 Shift+Enter quebra linha na caixa de texto.
 
 Os cenários só montam o texto inicial ("You are Kai, a hacker living in the neon-lit
@@ -135,8 +140,10 @@ tamanho, família e quantização; cada um pode ser removido. Também oferece pa
 
 **Qual escolher.** Para este harness, o formato do modelo pesa mais que o tamanho. Modelos de
 **chat** (como `qwen3.5:2b` ou `qwen3:0.6b`) em texto puro muitas vezes respondem como
-assistente ("Por favor, escreva um trecho…"); por isso eles usam o preset "Modelo de chat local",
-que manda a história como conversa, com instrução de narrador (veja "Formato do prompt").
+assistente ("Por favor, escreva um trecho…"); por isso recebem a história como conversa,
+com instrução de narrador. O Qwen 3.5 no Ollama tem o preset específico
+"Qwen 3.5 — Narrativa (16k)"; outros modelos de chat usam "Modelo de chat local"
+(veja "Formato do prompt").
 Funcionam melhor:
 
 - **Wayfarer 2 12B**, da LatitudeGames, a empresa do AI Dungeon: treinado com aventuras em
@@ -175,7 +182,8 @@ backend Ollama.
 |---|---|---|---|
 | Classic 2019 | o GPT-2 do AI Dungeon | texto puro | os valores da tabela abaixo |
 | Modelo base moderno | Qwen3-Base, Llama base e parecidos | texto puro | contexto 4096 (prompt até 3500), 16 turnos, abertura fica enquanto couber, temperature 0.7, repeat_penalty 1.1 sobre os últimos 256 tokens, 80 tokens por geração, contagem de tokens estimada, tamanho mínimo de 25 palavras |
-| Modelo de chat local (Ollama) | qwen3.5, Llama Instruct, Impish e outros modelos de chat | chat | contexto 8192 (prompt até 7000), 30 turnos, abertura fica enquanto couber, temperature 0.8, top_p 0.95, top_k 40, repeat_penalty 1.05 sobre 256 tokens, 250 tokens por geração, stop `<\|im_end\|>`, `<\|eot_id\|>`, `<end_of_turn>` |
+| Modelo de chat local (Ollama) | Qwen3, Llama Instruct, Impish e outros modelos de chat | chat | contexto 8192 (prompt até 7000), 30 turnos, abertura fica enquanto couber, temperature 0.8, top_p 0.95, top_k 40, repeat_penalty 1.05 sobre 256 tokens, 250 tokens por geração, stop `<\|im_end\|>`, `<\|eot_id\|>`, `<end_of_turn>` |
+| Qwen 3.5 — Narrativa (16k) | Qwen 3.5 de chat no Ollama | chat | contexto 16384 (prompt estimado até 15000), até 100 turnos, abertura enquanto couber, 150 tokens por geração, 2 novas tentativas, Strict Player Agency em "retry", sem continuação automática |
 | Wayfarer / LatitudeGames | Wayfarer, Muse, Harbinger... | chat | contexto 8192 (prompt até 7000), 30 turnos, temperature 0.8, repeat_penalty 1.05, 150 tokens, stop `<\|im_end\|>`, `<\|endoftext\|>` |
 | Modelo de chat por API | OpenAI, Claude, 9router | chat | prompt até 6000 tokens, 30 turnos, 1 nova tentativa, sem stop |
 
@@ -187,11 +195,56 @@ O preset é sugerido pelo backend e pelo nome do modelo:
 | `aidungeon`, `gpt2`, `gpt-2` | Classic 2019 |
 | `wayfarer`, `latitudegames`, `muse`, `harbinger`, `hearthfire`, `equinox` | Wayfarer / LatitudeGames |
 | nome com `base` | Modelo base moderno |
+| nome com `qwen3.5`, `qwen3_5` ou `qwen3-5`, no Ollama e sem `base` | Qwen 3.5 — Narrativa (16k) |
 | os demais modelos do Ollama | Modelo de chat local |
 | os demais no `/v1/completions` (só texto puro) | Modelo base moderno |
 
-Aplicar um preset substitui todos os parâmetros da aventura, inclusive o formato do prompt
-(a tradução fica como está). Trocar o modelo na barra de baixo aplica o preset sugerido.
+Aplicar um preset substitui os parâmetros da aventura, inclusive o formato do prompt,
+preservando a escolha de idioma e tradução quando compatível. Trocar o modelo na barra de
+baixo aplica o preset sugerido quando ele difere do preset da aventura. Português direto
+requer o formato chat; para modelos de texto puro, use inglês ou tradução.
+
+### Qwen 3.5 como narrador direto
+
+Selecione `qwen3.5:2b` no backend Ollama e aplique **Qwen 3.5 — Narrativa (16k)**.
+Em uma aventura existente, use **Depuração → Configurações → Aplicar preset** se ela
+ainda estiver com os parâmetros antigos. Ao abrir um save Qwen da 0.6.1, o teto padrão de
+250 tokens passa a 150, e a instrução padrão é atualizada. Valores personalizados de saída
+(por exemplo, 160) e instruções personalizadas são preservados. Saves já gravados com a
+escolha de idioma da 0.6.2 conservam seus valores explícitos.
+O modelo gera a narrativa diretamente; não há uma etapa de rascunho pelo GPT-2 ou de edição
+por um segundo modelo. O preset Classic 2019 continua disponível para o GPT-2.
+
+A instrução orienta o modelo a manter o tom de aventura, respeitar os fatos estabelecidos
+e narrar consequências da ação sem inventar novas escolhas ou falas do jogador. O contexto
+permanente e a memória entram junto dela. A instrução é editável e não garante que o modelo
+sempre cumpra essas regras. Strict Player Agency em "retry" acrescenta uma checagem heurística
+de determinadas falas e decisões inventadas; ela não detecta toda ação indevida.
+
+O orçamento de **15.000 tokens estimados** inclui instrução, contexto, memória, abertura,
+histórico selecionado, marcas das mensagens e ação atual. A janela de **16.384** deixa uma
+folga de 1.384 tokens: 150 para a resposta e 1.234 de margem adicional. A contagem usa três
+caracteres por token e não reproduz exatamente o tokenizer nem o template do Qwen.
+
+**Histórico salvo não é contexto ilimitado.** O preset considera até 100 turnos, mas só envia
+os que couberem no orçamento, retirando primeiro a abertura e depois os turnos mais antigos
+inteiros. Nenhum turno é apagado do save por ficar fora do prompt. O painel **Contexto** mostra
+o que foi incluído e o motivo de cada exclusão. Fatos antigos importantes podem ser registrados
+na **Memória** para permanecerem no contexto.
+
+A instrução pede uma passagem de aproximadamente **100–150 tokens**. A saída solicitada ao
+Ollama tem teto de **150 tokens por tentativa**, com `think: false` e continuações automáticas
+desligadas; o texto final pode ser menor, pois não há um mínimo obrigatório. São permitidas duas novas
+tentativas após uma rejeição, totalizando até três gerações, mas somente um resultado é aceito
+no turno. A janela de 16k é uma configuração do jogo; a capacidade máxima declarada pelo modelo
+não é aplicada automaticamente. Contextos maiores podem aumentar o uso de memória e a latência.
+
+Na CPU, processar um histórico longo pode levar minutos, principalmente na primeira geração
+com esse contexto. Para chamadas de geração com `num_ctx` acima de 8.192, o cliente Ollama
+usa pelo menos **cinco minutos de timeout de leitura**, preservando um limite configurado maior
+ou sem limite. Os timeouts de conexão e envio não aumentam. Esse prazo vale por tentativa;
+novas tentativas podem aumentar o tempo total. O cache do Ollama pode ajudar nas próximas
+jogadas, mas não garante que elas terminem mais rápido.
 
 **Texto puro: use modelos base.** No texto puro o harness entrega uma narrativa incompleta
 para o modelo continuar. Modelos de chat (como o `qwen3:0.6b` da biblioteca do Ollama) até
@@ -214,12 +267,15 @@ Em **Configurações → Formato do prompt**:
 | Formato | O que o modelo recebe |
 |---|---|
 | Texto puro (como em 2019) | A narrativa como um texto só, para continuar: contexto, memória, abertura, `> You ...` e resultados. Ollama: `/api/generate` com `raw: true`. Padrão do Classic 2019 e do modelo base moderno. |
-| Chat com instrução | Mensagens: uma instrução de sistema (editável, em inglês) seguida do contexto permanente e da memória (`Story setting:`), e a história como conversa. Ollama: `/api/chat`; OpenAI, Claude e 9router: a mesma conversa estruturada. Padrão dos presets de chat local, Wayfarer e chat por API. |
+| Chat com instrução | Mensagens: uma instrução de sistema editável, seguida do contexto permanente e da memória, e a história como conversa. A instrução padrão e os pedidos internos acompanham o idioma escolhido. Ollama: `/api/chat`; OpenAI, Claude e 9router: a mesma conversa estruturada. Padrão dos presets de chat local, Qwen 3.5 Narrativa, Wayfarer e chat por API. |
 
 A instrução padrão parte da recomendada pelo Wayfarer 2 ("You're a masterful storyteller and
 gamemaster. Write in second person present tense...") e acrescenta as regras do harness:
 continuar a história depois da ação, um ou dois parágrafos, nunca escrever as ações ou falas do
-jogador, nunca começar uma linha com `>`, sem comentários, títulos ou markdown.
+jogador, nunca começar uma linha com `>`, sem comentários, títulos ou markdown. O preset
+Qwen 3.5 Narrativa usa uma instrução própria, com regras de continuidade e agência do jogador.
+Em Português direto, as instruções padrão são localizadas e o sistema inclui a orientação
+para narrar em português brasileiro. Instruções personalizadas permanecem editáveis.
 
 A conversa no modo chat:
 
@@ -298,10 +354,29 @@ qualquer nome.
 - Modelos novos recusam alguns parâmetros (por exemplo, `temperature` ou `stop` nos modelos de
   raciocínio). Quando a API recusa um, o jogo tenta de novo sem ele e lembra disso.
 
-## Jogar em português (tradução PT↔EN)
+## Jogar em português
 
-O GPT-2 do AI Dungeon só entende inglês. Com a tradução ligada, você escreve e lê em português e
-o modelo continua vendo **só inglês**:
+O seletor **Idioma** está na barra abaixo da caixa de texto. Em **Nova aventura** e em
+**Configurações**, use **Idioma da partida → Como jogar**. Há três caminhos:
+
+| Opção | Como funciona |
+|---|---|
+| Inglês direto | Jogue diretamente em inglês, sem tradutor. |
+| Português direto (sem tradutor) | Um modelo de chat, como o Qwen 3.5, recebe suas ações em português e narra em português brasileiro. Não usa Argos nem outro modelo para traduzir. |
+| Português com Argos ou com modelo de IA | O jogo traduz português→inglês antes de gerar e inglês→português para exibir; você escolhe o tradutor. |
+
+**Português direto:** selecione um modelo de chat e essa opção de idioma. O harness ajusta
+a instrução de sistema e os pedidos de início/continuação. Em Nova aventura, escreva os
+textos iniciais no idioma desejado; o modo direto os envia como estão. Trocar o idioma em
+uma aventura existente **não reescreve o histórico**, o contexto ou a memória. Os novos
+resultados usam o idioma escolhido, e o save registra separadamente os idiomas da ação e
+da resposta. Tentar de novo conserva a ação anterior e gera a resposta no idioma atual.
+
+### Tradução PT↔EN
+
+O GPT-2 do AI Dungeon foi treinado em inglês. Com a tradução ligada, você escreve e lê em
+português: novas entradas são traduzidas para inglês e as respostas para português. Em uma
+aventura criada com tradução desde o início, o modelo recebe a história em inglês:
 
 ```
 você escreve "empurro a laje com meu cajado"
@@ -311,15 +386,16 @@ você escreve "empurro a laje com meu cajado"
   → inglês→português    "Você empurra a laje para longe da porta..."   (o que aparece na tela)
 ```
 
-- **Ligar:** em Nova aventura ("Jogar em português") ou em Configurações → Tradução. Ao ligar
-  numa aventura em andamento, a história inteira é traduzida.
+- **Ligar:** escolha português com tradução no seletor de idioma. Ao ligar numa aventura
+  em andamento, os trechos em inglês ganham tradução para exibição; os originais são preservados.
+  Trechos já gerados em português direto continuam em português, inclusive no contexto do modelo.
 - **Contexto, abertura e memória** podem ser escritos em português (marque "português" em "Os
   textos acima estão em"). O jogo guarda o original e manda a tradução ao modelo. Uma abertura
   que termina no meio da frase ("…você nota") continua incompleta em inglês ("…you notice").
 - A tela traduz **parágrafos inteiros**, para uma continuação que começa no meio de uma frase não
   sair traduzida solta. As traduções ficam guardadas na aventura.
-- **Original (EN)**, na barra de controles, mostra o texto em inglês; passar o mouse sobre um
-  parágrafo traduzido também mostra o original.
+- **Texto original**, na barra de controles, mostra o texto que o modelo recebe; passar o
+  mouse sobre um parágrafo traduzido também mostra o original.
 - **Editar:** o texto em inglês é o que o modelo vê. Há também um campo "Reescrever em
   português", que é traduzido e substitui o inglês.
 - O painel de depuração mostra a sua entrada original e a tradução enviada.
@@ -363,7 +439,9 @@ Em **Configurações → Geração**. Desligado por padrão, como no original.
 
 A detecção é uma heurística: `You say "..."` com uma fala que o jogador não escreveu, e
 "you decide / choose / agree / refuse / promise / give up / abandon..." quando o verbo não
-veio da ação do jogador. Frases como "You hear footsteps behind you." passam. Ela erra
+veio da ação do jogador. Em português direto, reconhece também padrões de fala como
+`Você diz "..."` e algumas decisões em português. Frases de percepção, como "Você ouve
+passos atrás da porta.", podem passar. Ela erra
 nos dois sentidos e não garante que o modelo nunca decida pelo jogador; heurísticas
 agressivas também podem piorar a narrativa.
 
@@ -455,7 +533,10 @@ para segunda pessoa, falas entre aspas, montagem do contexto, limite de tokens, 
 cenários, salvamento, exportação, falhas do Ollama, o cliente `/v1/completions`, presets,
 troca de modelo, Raw Baseline, Strict Player Agency, OpenAI/Claude/9router (com respostas
 simuladas), chaves criptografadas, a tradução, o modo chat (montagem das mensagens, `/api/chat`,
-painel Contexto), o tamanho mínimo e a remoção do `<think>`. Se o Node estiver instalado, um
+painel Contexto), o tamanho mínimo, a remoção do `<think>` e o preset Qwen 3.5 Narrativa
+(janela maior, orçamento, persistência, migração e limite de 150 tokens). Também cobrem
+português direto, ações sem tradução, instruções localizadas, troca de idioma e Retry com
+histórico em idiomas distintos. Se o Node estiver instalado, um
 teste confere que a sugestão de preset do `web/app.js` é igual à do Python. Um teste usa o tradutor local de verdade se
 ele estiver baixado.
 
@@ -484,7 +565,9 @@ ele estiver baixado.
   Strict Player Agency é só uma heurística.
 - A contagem de tokens é exata só para o GPT-2; para os outros modelos é uma estimativa
   conservadora.
-- O pós-processamento foi feito para inglês e para o formato `> You ...` do AI Dungeon.
+- O pós-processamento nasceu para o inglês e o formato `> You ...` do AI Dungeon. O modo
+  português direto inclui suporte a ações e a padrões básicos de agência em português;
+  a checagem continua heurística, sem compreensão semântica completa.
 - No modo chat a contagem de tokens não vê o template do modelo: as marcas `[system]`,
   `[user]` e `[assistant]` fazem as vezes dele na estimativa.
 - As tentativas rejeitadas aparecem no painel de depuração, mas não são salvas.

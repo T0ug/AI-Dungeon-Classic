@@ -92,7 +92,7 @@ def strip_reasoning(text: str) -> tuple[str, bool]:
     return out, removed
 
 
-def process_output(raw: str, after_newline: bool = True) -> ProcessedOutput:
+def process_output(raw: str, after_newline: bool = True, language: str = "en") -> ProcessedOutput:
     """Aplica, nesta ordem:
 
     0. remoção do raciocínio <think>…</think> (antes do ">", que aparece nas tags);
@@ -143,7 +143,9 @@ def process_output(raw: str, after_newline: bool = True) -> ProcessedOutput:
         notes.append("aspas não fechadas tratadas")
 
     before = text
-    text = cut_trailing_action(text).rstrip()
+    # A regra legada de última linha é específica do inglês. Em PT, as falas
+    # são verificadas pela agência com a ação original para preservar ecos autorizados.
+    text = (cut_trailing_action(text) if language != "pt" else text).rstrip()
     if text != before:
         notes.append("ação do jogador removida da última linha")
 
@@ -171,6 +173,14 @@ _ADVERB = r"(?:\w+ly\s+|then\s+|finally\s+|also\s+)?"
 _SPEECH_AFTER_YOU = re.compile(rf"\byou\s+{_ADVERB}({_SPEECH_VERBS})\b", re.IGNORECASE)
 _SPEECH_BEFORE_YOU = re.compile(rf"\"\s*,?\s*you\s+{_ADVERB}({_SPEECH_VERBS})\b", re.IGNORECASE)
 _DECISION = re.compile(rf"\byou\s+{_ADVERB}({_DECISION_VERBS})\b", re.IGNORECASE)
+_PT_ADVERB = r"(?:(?:então|agora|finalmente|também|\w+mente)\s+)?"
+_PT_SPEECH_VERBS = r"(?:diz|disse|fala|falou|pergunta|perguntou|responde|respondeu|grita|gritou|sussurra|sussurrou|murmura|murmurou)"
+_PT_SPEECH = re.compile(rf"\bvoc[eê]\s+{_PT_ADVERB}{_PT_SPEECH_VERBS}\b", re.IGNORECASE)
+_PT_SPEECH_INVERTED = re.compile(rf'"\s*[,—-]?\s*{_PT_SPEECH_VERBS}\s+voc[eê]\b', re.IGNORECASE)
+_PT_DECISION = re.compile(
+    rf"\bvoc[eê]\s+{_PT_ADVERB}(decide|decidiu|escolhe|escolheu|aceita|aceitou|concorda|concordou|"
+    r"recusa|recusou|promete|prometeu|desiste|desistiu|abandona|abandonou)\b", re.IGNORECASE,
+)
 
 
 def split_sentences(text: str) -> list[tuple[int, str]]:
@@ -215,7 +225,7 @@ def _outside_quotes(sentence: str) -> str:
     return re.sub(r'"[^"]*"?', '""', sentence)
 
 
-def find_agency_violations(text: str, action: str = "") -> list[tuple[int, str, str]]:
+def find_agency_violations(text: str, action: str = "", language: str = "en") -> list[tuple[int, str, str]]:
     """Frases em que o modelo parece falar ou decidir pelo jogador.
 
     Heurística: "You say "..."" com uma fala que o jogador não escreveu, e
@@ -226,22 +236,28 @@ def find_agency_violations(text: str, action: str = "") -> list[tuple[int, str, 
     found: list[tuple[int, str, str]] = []
     for start, sentence in split_sentences(text):
         quotes = re.findall(r'"([^"]+)"?', sentence)
-        if quotes and (_SPEECH_AFTER_YOU.search(sentence) or _SPEECH_BEFORE_YOU.search(sentence)):
+        speech = (_SPEECH_AFTER_YOU.search(sentence) or _SPEECH_BEFORE_YOU.search(sentence))
+        if language == "pt":
+            speech = speech or _PT_SPEECH.search(sentence) or _PT_SPEECH_INVERTED.search(sentence)
+        if quotes and speech:
             spoken_by_player = any(q.strip().lower()[:40] in action_lower for q in quotes if q.strip())
             if not spoken_by_player:
                 found.append((start, sentence, "falou pelo jogador"))
                 continue
-        match = _DECISION.search(_outside_quotes(sentence))
+        outside = _outside_quotes(sentence)
+        match = _DECISION.search(outside)
+        if language == "pt":
+            match = match or _PT_DECISION.search(outside)
         if match and match.group(1).lower().split()[0][:4] not in action_lower:
             found.append((start, sentence, "decidiu pelo jogador"))
     return found
 
 
-def apply_player_agency(text: str, action: str, mode: str) -> tuple[str, str | None, str | None]:
+def apply_player_agency(text: str, action: str, mode: str, language: str = "en") -> tuple[str, str | None, str | None]:
     """Aplica o Strict Player Agency. Devolve (texto, nota, motivo_de_rejeição)."""
     if mode == "off":
         return text, None, None
-    violations = find_agency_violations(text, action)
+    violations = find_agency_violations(text, action, language=language)
     if not violations:
         return text, None, None
     start, sentence, reason = violations[0]

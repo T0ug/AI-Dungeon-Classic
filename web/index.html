@@ -28,6 +28,7 @@
         <p>Escreva quem você é e o começo da cena. O modelo completa o resto.</p>
         <button type="button" class="primary" id="btn-empty-new">Começar uma aventura</button>
       </section>
+      <p id="story-language" class="muted small" hidden></p>
       <article id="story" class="story" aria-live="polite"></article>
       <div id="cursor" class="cursor" hidden aria-label="Gerando">▌</div>
     </main>
@@ -83,14 +84,16 @@
             </label>
           </fieldset>
           <fieldset>
-            <legend>Tradução PT↔EN</legend>
-            <label class="check wide"><input type="checkbox" name="translation.enabled"> Jogar em português (o modelo continua vendo só inglês)</label>
-            <label class="wide">Tradutor
-              <select name="translation.engine" class="translation-engine">
-                <option value="argos">Local (Argos, rápido, roda offline)</option>
-                <option value="llm">Modelo de IA (melhor, mais lento ou pago)</option>
+            <legend>Idioma da partida</legend>
+            <label class="wide">Como jogar
+              <select id="st-language-mode" name="language_mode" class="language-mode">
+                <option value="en">Inglês direto</option>
+                <option value="direct_pt">Português direto (sem tradutor)</option>
+                <option value="argos">Português com tradução local (Argos)</option>
+                <option value="llm">Português com tradução por modelo de IA</option>
               </select>
             </label>
+            <p id="st-language-hint" class="muted small wide"></p>
             <label data-llm-only>Backend do tradutor <select name="translation.backend" class="backend-select chat-only" data-picker="st-tr-model"></select></label>
             <label data-llm-only>Modelo do tradutor
               <span class="model-picker" id="st-tr-model">
@@ -107,7 +110,7 @@
                 <option value="chat">Chat com instrução</option>
               </select>
             </label>
-            <label class="wide" data-chat-only hidden>Instrução (system) <small>(em inglês; o contexto permanente e a memória vão logo depois)</small>
+            <label class="wide" data-chat-only hidden>Instrução (system) <small>(o contexto permanente e a memória vão logo depois)</small>
               <textarea name="prompt.system_prompt" rows="6" maxlength="4000" spellcheck="false"></textarea>
             </label>
           </fieldset>
@@ -169,7 +172,7 @@
         <p id="ctx-numbers" class="ctx-numbers"></p>
         <p id="ctx-meta" class="muted small"></p>
       </div>
-      <p id="ctx-note" class="muted small" hidden>Em inglês, como o modelo recebe.</p>
+      <p id="ctx-note" class="muted small" hidden></p>
       <p id="ctx-error" class="form-error" hidden></p>
       <div id="ctx-sections"></div>
     </aside>
@@ -189,7 +192,7 @@
         <button type="button" id="btn-undo" title="Remove o último turno">Desfazer</button>
         <button type="button" id="btn-edit" aria-pressed="false" title="Clique num trecho da história para editá-lo">Editar</button>
         <label class="check small" title="Mostra abaixo de cada turno a saída bruta do modelo, antes do pós-processamento. As gerações passam a rodar sem stop, como em 2019 (geram todos os tokens e são cortadas depois)."><input type="checkbox" id="raw-baseline"> Raw baseline</label>
-        <label class="check small" id="original-toggle" hidden title="Mostra o texto em inglês, como o modelo vê"><input type="checkbox" id="show-original"> Original (EN)</label>
+        <label class="check small" id="original-toggle" hidden title="Mostra cada trecho no idioma em que foi salvo"><input type="checkbox" id="show-original"> Texto original</label>
         <label class="check small"><input type="checkbox" id="autoscroll" checked> Rolagem automática</label>
       </div>
     </div>
@@ -202,7 +205,7 @@
       <label title="Troca o modelo que escreve a história. Se o tipo de modelo mudar, o preset é trocado junto.">Modelo
         <select id="quick-model"></select>
       </label>
-      <label title="Liga, desliga ou troca o tradutor PT↔EN desta aventura">Tradução
+      <label title="Escolhe inglês, português direto ou português com tradução">Idioma
         <select id="quick-translation"></select>
       </label>
     </div>
@@ -244,7 +247,7 @@
       <div class="radio-row">
         <span class="muted small">Os textos acima estão em:</span>
         <label class="radio"><input type="radio" name="language" value="en" checked> inglês</label>
-        <label class="radio"><input type="radio" name="language" value="pt"> português (o jogo traduz)</label>
+        <label class="radio"><input type="radio" name="language" value="pt"> português</label>
       </div>
 
       <fieldset class="model-box">
@@ -268,14 +271,15 @@
 
       <fieldset class="model-box">
         <legend>Idioma da partida</legend>
-        <label class="check"><input type="checkbox" name="translate" id="nm-translate"> Jogar em português: traduz o que você escreve para o inglês e as respostas para o português</label>
+        <label>Como jogar
+          <select id="nm-language-mode" name="language_mode" class="language-mode">
+            <option value="en">Inglês direto</option>
+            <option value="direct_pt">Português direto (sem tradutor)</option>
+            <option value="argos">Português com tradução local (Argos)</option>
+            <option value="llm">Português com tradução por modelo de IA</option>
+          </select>
+        </label>
         <div class="scenario-grid three" id="nm-translation" hidden>
-          <label>Tradutor
-            <select name="translation_engine" class="translation-engine">
-              <option value="argos">Local (Argos)</option>
-              <option value="llm">Modelo de IA</option>
-            </select>
-          </label>
           <label data-llm-only>Backend
             <select name="translation_backend" class="backend-select chat-only" data-picker="nm-tr-model"></select>
           </label>
@@ -299,12 +303,18 @@
   <dialog id="memory-dialog">
     <form id="memory-form" method="dialog">
       <h2>Memória</h2>
-      <p id="memory-lang" class="muted small" hidden>Escreva em português: o jogo traduz para o inglês antes de mandar ao modelo.</p>
+      <p id="memory-lang" class="muted small"></p>
       <label>Memória <small>Fatos que o modelo deve lembrar, escritos como narrativa. Entra logo depois do contexto permanente.</small>
         <textarea name="memory" rows="4" placeholder="You promised the queen you would find her lost son. You are afraid of spiders."></textarea>
       </label>
+      <label>Idioma deste texto de memória
+        <select name="memory_language"><option value="en">Inglês</option><option value="pt">Português</option></select>
+      </label>
       <label>Contexto permanente <small>Quem você é e o seu mundo. Nunca sai do prompt.</small>
         <textarea name="context" rows="3"></textarea>
+      </label>
+      <label>Idioma deste texto de contexto
+        <select name="context_language"><option value="en">Inglês</option><option value="pt">Português</option></select>
       </label>
       <label>Título
         <input name="title" maxlength="200">
@@ -342,13 +352,15 @@
       <h2 id="edit-title">Editar</h2>
       <label id="edit-action-label"><span id="edit-action-caption">Ação</span>
         <textarea name="action" rows="2" spellcheck="false"></textarea>
+        <select name="action_language" aria-label="Idioma da ação ou abertura"><option value="en">Original em inglês</option><option value="pt">Original em português</option></select>
       </label>
       <label id="edit-result-label"><span id="edit-result-caption">Resultado</span>
         <textarea name="result" rows="7"></textarea>
+        <select name="result_language" aria-label="Idioma do resultado"><option value="en">Original em inglês</option><option value="pt">Original em português</option></select>
       </label>
       <div id="edit-pt" hidden>
         <p class="muted small" id="edit-pt-shown"></p>
-        <label>Reescrever em português <small>Opcional. Se preencher, o texto é traduzido e substitui o resultado em inglês.</small>
+        <label>Reescrever em português <small>Opcional. Um resultado original em inglês é traduzido ao salvar; um original em português permanece em português.</small>
           <textarea name="result_pt" rows="4"></textarea>
         </label>
       </div>
@@ -357,7 +369,7 @@
         <label class="radio"><input type="radio" name="after" value="keep" checked> Manter os turnos seguintes</label>
         <label class="radio"><input type="radio" name="after" value="discard"> Descartar os turnos seguintes</label>
       </fieldset>
-      <p class="muted small">O texto em inglês é o que entra no prompt, exatamente como está aqui.</p>
+      <p class="muted small">Os campos principais mostram o texto original que entra no prompt. O idioma de cada trecho aparece na legenda.</p>
       <p id="edit-error" class="form-error" hidden></p>
       <div class="dialog-actions">
         <button type="button" data-close>Cancelar</button>

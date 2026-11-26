@@ -301,9 +301,10 @@ def test_anthropic_complete_chat_sends_structured_messages():
 def test_presets_prompt_modes_and_min_words():
     modes = {name: preset_settings(name).prompt.mode for name in PRESET_LABELS}
     assert modes == {"classic_2019": "raw", "modern_base": "raw", "local_chat": "chat", "wayfarer": "chat",
-                     "api_chat": "chat"}
+                     "api_chat": "chat", "qwen35_narrative": "chat"}
     words = {name: preset_settings(name).generation.min_words for name in PRESET_LABELS}
-    assert words == {"classic_2019": 0, "modern_base": 25, "local_chat": 0, "wayfarer": 0, "api_chat": 0}
+    assert words == {"classic_2019": 0, "modern_base": 25, "local_chat": 0, "wayfarer": 0, "api_chat": 0,
+                     "qwen35_narrative": 0}
     assert PRESET_LABELS["local_chat"] == "Modelo de chat local (Ollama)"
     local = preset_settings("local_chat")
     inf, ctx = local.inference, local.context
@@ -325,7 +326,15 @@ def test_suggest_preset_rules():
         ("hf.co/LatitudeGames/Muse-12B-GGUF:Q4_K_M", "ollama"): "wayfarer",
         ("harbinger-24b", "ollama"): "wayfarer",
         ("hf.co/mradermacher/Qwen3-1.7B-Base-GGUF:Q8_0", "ollama"): "modern_base",
-        ("qwen3.5:2b", "ollama"): "local_chat",
+        ("qwen3.5:2b", "ollama"): "qwen35_narrative",
+        ("Qwen3_5:2b", "ollama"): "qwen35_narrative",
+        ("hf.co/example/Qwen3-5-2B-GGUF:Q4_K_M", "ollama"): "qwen35_narrative",
+        ("qwen3.5-base", "ollama"): "modern_base",
+        ("qwen3:0.6b", "ollama"): "local_chat",
+        ("qwen3.5:2b", "openai_compat"): "modern_base",
+        ("qwen3.5:2b", "openai"): "api_chat",
+        ("qwen3.5:2b", "anthropic"): "api_chat",
+        ("qwen3.5:2b", "9router"): "api_chat",
         ("llama3.2:3b-instruct", "ollama"): "local_chat",
         ("gpt-5", "openai"): "api_chat",
         ("claude-x", "anthropic"): "api_chat",
@@ -343,7 +352,10 @@ def test_js_suggest_preset_matches_python():
     end = source.index("\n}\n", start) + 2
     cases = [["aidungeon", "ollama"], ["wayfarer-2-12b", "ollama"], ["Muse-12B", "ollama"], ["qwen3-1.7b-base", "ollama"],
              ["qwen3.5:2b", "ollama"], ["impish-3b", "ollama"], ["gpt-5", "openai"], ["x", "9router"],
-             ["qwen3:0.6b", "openai_compat"], ["gpt2", "openai_compat"]]
+             ["qwen3:0.6b", "openai_compat"], ["gpt2", "openai_compat"],
+             ["Qwen3_5:2b", "ollama"], ["hf.co/example/Qwen3-5-2B-GGUF:Q4_K_M", "ollama"],
+             ["qwen3.5-base", "ollama"], ["qwen3.5:2b", "openai_compat"],
+             ["qwen3.5:2b", "openai"], ["qwen3.5:2b", "anthropic"], ["qwen3.5:2b", "9router"]]
     script = source[start:end] + f"\nconsole.log(JSON.stringify({json.dumps(cases)}.map(([m, b]) => suggestPreset(m, b))));"
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30, check=True).stdout
     assert json.loads(out) == [suggest_preset(m, b) for m, b in cases]
@@ -359,7 +371,7 @@ def test_old_saves_load_as_raw_without_min_words():
 
 
 def test_new_story_with_chat_model_uses_local_chat(tokenizer):
-    story = create_story("x", "Ctx.", "Open", model="qwen3.5:2b", preset=suggest_preset("qwen3.5:2b"))
+    story = create_story("x", "Ctx.", "Open", model="qwen3:0.6b", preset=suggest_preset("qwen3:0.6b"))
     assert story.settings.preset == "local_chat" and story.settings.prompt.mode == "chat"
 
 
@@ -386,7 +398,7 @@ def test_server_accepts_prompt_and_min_words_settings(chat_app):
     patch = {"prompt": {"mode": "chat", "system_prompt": "Narrate briefly."},
              "generation": {"min_words": 12, "max_extensions": 3}}
     s = client.put(f"/api/stories/{story['id']}/settings", json=patch).json()["story"]["settings"]
-    assert s["prompt"] == {"mode": "chat", "system_prompt": "Narrate briefly."}
+    assert s["prompt"] == {"mode": "chat", "system_prompt": "Narrate briefly.", "language": "en"}
     assert s["generation"]["min_words"] == 12 and s["generation"]["max_extensions"] == 3
 
     backend.responses = ["The door opens wide and a cold draft rushes out of the dark hall."]
@@ -418,9 +430,10 @@ def test_applying_a_preset_switches_the_prompt_format_but_keeps_translation(chat
     assert s["prompt"]["mode"] == "raw" and s["translation"]["enabled"]
 
 
-def test_new_story_with_chat_model_through_the_server(chat_app):
+@pytest.mark.parametrize("model,preset", [("qwen3:0.6b", "local_chat"), ("qwen3.5:2b", "qwen35_narrative")])
+def test_new_story_with_chat_model_through_the_server(chat_app, model, preset):
     client, backend = chat_app
     backend.responses = ["a door."]
-    data = client.post("/api/stories", json={**NEW, "model": "qwen3.5:2b"}).json()
-    assert data["story"]["settings"]["preset"] == "local_chat"
+    data = client.post("/api/stories", json={**NEW, "model": model}).json()
+    assert data["story"]["settings"]["preset"] == preset
     assert backend.calls[0]["chat"] and data["story"]["turns"][0]["result"] == " a door."

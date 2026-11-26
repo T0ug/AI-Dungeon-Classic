@@ -11,6 +11,7 @@ const state = {
   lastReport: null,
   lastTurnIds: new Set(),
   editTarget: null,
+  memoryTarget: null,
   scenarios: null,
   newDialogReady: false,
   composeIndex: null,
@@ -97,6 +98,50 @@ function translationOn() {
   return Boolean(s && s.translation && s.translation.enabled);
 }
 
+function narrationLanguage() {
+  return state.story?.settings?.prompt?.language === "pt" ? "pt" : "en";
+}
+
+function inputLanguage() {
+  return translationOn() ? "pt" : narrationLanguage();
+}
+
+function languageName(language) {
+  return language === "pt" ? "português" : "inglês";
+}
+
+function languageMode(settings = {}) {
+  if (settings.prompt?.language === "pt") return "direct_pt";
+  const tr = settings.translation || {};
+  return tr.enabled ? (tr.engine === "llm" ? "llm" : "argos") : "en";
+}
+
+function languagePatch(mode, backend, model) {
+  if (mode === "direct_pt") return { prompt: { language: "pt", mode: "chat" }, translation: { enabled: false } };
+  const translation = { enabled: mode === "argos" || mode === "llm" };
+  if (translation.enabled) translation.engine = mode;
+  if (mode === "llm" && backend !== undefined) translation.backend = backend;
+  if (mode === "llm" && model !== undefined) translation.model = model;
+  return { prompt: { language: "en" }, translation };
+}
+
+function languageHint(mode) {
+  if (mode === "direct_pt") return "Você escreve em português e o modelo narra em português, sem tradução. Os trechos anteriores mantêm o idioma original.";
+  if (mode === "en") return "As próximas ações e respostas usam inglês. Os trechos anteriores mantêm o idioma original.";
+  return "Você escreve e lê em português. O tradutor converte as novas ações para inglês e traduz os trechos em inglês para a tela.";
+}
+
+function presetIsChat(id) {
+  const preset = state.presets.find((p) => p.id === id);
+  return preset ? preset.settings?.prompt?.mode === "chat" : !["classic_2019", "modern_base"].includes(id);
+}
+
+function preservePresetLanguage(body, preset) {
+  if (narrationLanguage() !== "pt") return "";
+  body.prompt = { ...(body.prompt || {}), language: presetIsChat(preset) ? "pt" : "en" };
+  return presetIsChat(preset) ? "" : " Português direto foi desligado: esse preset usa texto puro em inglês. O histórico anterior foi mantido.";
+}
+
 // ---- avisos e estado ocupado ------------------------------------------------
 
 function showNotice(text, kind = "info") {
@@ -142,8 +187,10 @@ function renderStory() {
   $("story-title").textContent = story ? story.title : "";
   document.title = story ? `${story.title} · AI Dungeon Classic` : "AI Dungeon Classic";
   $("original-toggle").hidden = !translationOn();
-  input.placeholder = PLACEHOLDERS[translationOn() ? "pt" : "en"][state.mode];
+  input.placeholder = PLACEHOLDERS[inputLanguage()][state.mode];
+  $("story-language").hidden = !story;
   if (!story) return;
+  $("story-language").textContent = languageHint(languageMode(story.settings));
   if (translationOn() && state.display && !$("show-original").checked) {
     renderTranslated();
     return;
@@ -164,6 +211,8 @@ function renderStory() {
   };
   const gen = (turn, text) => {
     const span = mark(el("span", "gen", text), turn);
+    span.lang = turn.result_language || "en";
+    span.title = `Texto original em ${languageName(span.lang)}`;
     if (known.size && !known.has(turn.id)) span.classList.add("fresh");
     fresh.add(turn.id);
     return span;
@@ -177,16 +226,23 @@ function renderStory() {
 
   if (story.opening) {
     const opening = el("span", "opening", story.opening);
+    opening.lang = story.field_languages?.opening || "en";
+    opening.title = `Abertura original em ${languageName(opening.lang)}`;
     opening.dataset.edit = "opening";
     newBlock().append(opening);
   }
 
   for (const turn of story.turns) {
     if (turn.mode === "do" || turn.mode === "say") {
-      storyEl.append(mark(el("p", "act", turn.action_formatted.trim()), turn));
+      const action = mark(el("p", "act", turn.action_formatted.trim()), turn);
+      action.lang = turn.action_language || "en";
+      action.title = `Ação original em ${languageName(action.lang)}`;
+      storyEl.append(action);
       newBlock().append(gen(turn, turn.result.replace(/^\s+/, "")));
     } else if (turn.mode === "story") {
-      newBlock().append(mark(el("span", "user-story", turn.action_formatted.replace(/^\n/, "")), turn));
+      const action = mark(el("span", "user-story", turn.action_formatted.replace(/^\n/, "")), turn);
+      action.lang = turn.action_language || "en";
+      newBlock().append(action);
       block.append(gen(turn, turn.result));
     } else {
       // start e continue: o texto segue no mesmo parágrafo
@@ -327,7 +383,7 @@ function setMode(mode) {
     b.classList.toggle("active", active);
     b.setAttribute("aria-checked", String(active));
   });
-  input.placeholder = PLACEHOLDERS[translationOn() ? "pt" : "en"][mode];
+  input.placeholder = PLACEHOLDERS[inputLanguage()][mode];
   input.focus();
 }
 
@@ -363,10 +419,12 @@ function openEditDialog(key) {
       kind: "opening",
       turnId: start ? start.id : null,
       title: "Editar abertura",
-      actionCaption: "Abertura (em inglês, como o modelo vê)",
+      actionCaption: `Abertura original (${languageName(story.field_languages?.opening)})`,
+      actionLanguage: story.field_languages?.opening || "en",
       action: story.opening,
       showResult: Boolean(start),
-      resultCaption: "Continuação gerada pelo modelo",
+      resultCaption: `Continuação original (${languageName(start?.result_language)})`,
+      resultLanguage: start?.result_language || "en",
       result: start ? start.result.trim() : "",
       later: start ? story.turns.length - 1 : 0,
     };
@@ -381,10 +439,12 @@ function openEditDialog(key) {
       turnId: turn.id,
       title: `Editar turno ${index} (${MODE_LABEL[turn.mode]})`,
       hasAction,
-      actionCaption: turn.mode === "story" ? "Trecho escrito por você" : "Ação (o marcador > é colocado automaticamente)",
+      actionCaption: `${turn.mode === "story" ? "Trecho escrito por você" : "Ação (o marcador > é colocado automaticamente)"} · ${languageName(turn.action_language)}`,
+      actionLanguage: turn.action_language || "en",
       action: turn.mode === "story" ? turn.action_formatted.replace(/^\n/, "") : turn.action_formatted.trim().replace(/^>\s*/, ""),
       showResult: true,
-      resultCaption: translationOn() ? "Resultado (em inglês, como o modelo vê)" : "Resultado",
+      resultCaption: `Resultado original (${languageName(turn.result_language)})`,
+      resultLanguage: turn.result_language || "en",
       result: turn.result.trim(),
       later: story.turns.length - 1 - index,
     };
@@ -395,9 +455,11 @@ function openEditDialog(key) {
   $("edit-action-label").hidden = target.kind === "turn" && !target.hasAction;
   $("edit-action-caption").textContent = target.actionCaption;
   form.elements.action.value = target.action;
+  form.elements.action_language.value = target.actionLanguage;
   $("edit-result-label").hidden = !target.showResult;
   $("edit-result-caption").textContent = target.resultCaption;
   form.elements.result.value = target.result;
+  form.elements.result_language.value = target.resultLanguage;
   const pt = translationOn() && target.kind === "turn";
   $("edit-pt").hidden = !pt;
   form.elements.result_pt.value = "";
@@ -420,20 +482,24 @@ async function saveEdit(event) {
   const action = form.elements.action.value;
   const result = form.elements.result.value;
   const resultPt = form.elements.result_pt.value.trim();
-  const actionChanged = action.trim() !== target.action.trim();
-  const resultChanged = result.trim() !== target.result.trim();
+  const actionLanguage = form.elements.action_language.value;
+  const resultLanguage = form.elements.result_language.value;
+  const actionChanged = action.trim() !== target.action.trim() || actionLanguage !== target.actionLanguage;
+  const resultChanged = result.trim() !== target.result.trim() || resultLanguage !== target.resultLanguage;
 
   const steps = [];
   if (target.kind === "opening") {
-    if (actionChanged) steps.push(() => api("PATCH", `/api/stories/${id}`, { opening: action }));
+    if (actionChanged) steps.push(() => api("PATCH", `/api/stories/${id}`, { opening: action, language: actionLanguage, canonical: true }));
     if (target.turnId && (resultChanged || discard)) {
-      steps.push(() => api("PUT", `/api/stories/${id}/turns/${target.turnId}`, { result, discard_after: discard }));
+      const body = { discard_after: discard };
+      if (resultChanged) Object.assign(body, { result, result_language: resultLanguage });
+      steps.push(() => api("PUT", `/api/stories/${id}/turns/${target.turnId}`, body));
     }
   } else if (actionChanged || resultChanged || discard || resultPt) {
     const body = { discard_after: discard };
     if (resultPt) body.result_pt = resultPt;
-    else if (resultChanged) body.result = result;
-    if (target.hasAction && actionChanged) body.action = action;
+    else if (resultChanged) Object.assign(body, { result, result_language: resultLanguage });
+    if (target.hasAction && actionChanged) Object.assign(body, { action, action_language: actionLanguage });
     steps.push(() => api("PUT", `/api/stories/${id}/turns/${target.turnId}`, body));
   }
   if (!steps.length) {
@@ -475,40 +541,96 @@ async function openMemoryDialog() {
   const story = state.story;
   if (!story || !story.id) return;
   const form = $("memory-form");
-  const pt = translationOn();
-  $("memory-lang").hidden = !pt;
+  const translate = translationOn();
+  const snapshot = { title: story.title || "", fields: {} };
+  state.memoryTarget = snapshot;
+  $("memory-lang").hidden = false;
+  $("memory-lang").textContent = translate
+    ? "Os campos traduzidos aparecem em português. Confira o idioma de cada campo; somente alterações serão salvas."
+    : "Os textos são mantidos no idioma original. Se reescrever um campo em outro idioma, ajuste o seletor desse campo.";
   form.elements.title.value = story.title || "";
-  form.elements.memory.value = story.memory || "";
-  form.elements.context.value = story.context || "";
+  for (const name of ["memory", "context"]) {
+    form.elements[name].value = story[name] || "";
+    form.elements[`${name}_language`].value = story[name] ? story.field_languages?.[name] || "en" : inputLanguage();
+    form.elements[name].disabled = translate;
+    form.elements[`${name}_language`].disabled = translate;
+  }
   $("memory-dialog").showModal();
   form.elements.memory.focus();
   showTokenInfo($("memory-tokens"));
-  if (pt) {
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = true;
+  if (translate) {
     // mostra em português: o original que o jogador escreveu ou uma tradução
     for (const name of ["memory", "context"]) {
+      if ((story.field_languages?.[name] || "en") === "pt") continue;
       const source = story.sources && story.sources[name];
-      if (source) form.elements[name].value = source;
+      if (source) {
+        form.elements[name].value = source;
+        form.elements[`${name}_language`].value = "pt";
+      }
       else if (story[name]) {
         try {
-          form.elements[name].value = await toPortuguese(story[name]);
+          const translated = await toPortuguese(story[name]);
+          if (state.memoryTarget !== snapshot) return;
+          form.elements[name].value = translated;
+          form.elements[`${name}_language`].value = "pt";
         } catch { /* fica em inglês */ }
+      } else {
+        form.elements[`${name}_language`].value = "pt";
       }
     }
   }
+  if (state.memoryTarget !== snapshot) return;
+  for (const name of ["memory", "context"]) {
+    snapshot.fields[name] = { text: form.elements[name].value, language: form.elements[`${name}_language`].value };
+    form.elements[name].disabled = false;
+    form.elements[`${name}_language`].disabled = false;
+  }
+  submit.disabled = false;
+}
+
+function memoryPatches(snapshot, values) {
+  const patches = [];
+  for (const language of ["en", "pt"]) {
+    for (const canonical of [false, true]) {
+      const patch = { language };
+      if (canonical) patch.canonical = true;
+      for (const name of ["memory", "context"]) {
+        const before = snapshot.fields[name];
+        const current = values[name];
+        const changedLanguage = current.language !== before.language;
+        if (current.language === language && changedLanguage === canonical && (current.text !== before.text || changedLanguage)) patch[name] = current.text;
+      }
+      if (Object.keys(patch).some((key) => key === "memory" || key === "context")) patches.push(patch);
+    }
+  }
+  if (values.title !== snapshot.title) {
+    if (!patches.length) patches.push({});
+    patches[0].title = values.title;
+  }
+  return patches;
 }
 
 async function saveMemory(event) {
   event.preventDefault();
   const form = $("memory-form");
-  const body = {
-    memory: form.elements.memory.value,
-    context: form.elements.context.value,
-    title: form.elements.title.value,
-    language: translationOn() ? "pt" : "en",
+  const snapshot = state.memoryTarget;
+  if (!snapshot || !snapshot.fields.memory || !snapshot.fields.context) return;
+  const values = { title: form.elements.title.value };
+  for (const name of ["memory", "context"]) values[name] = {
+    text: form.elements[name].value, language: form.elements[`${name}_language`].value,
   };
+  const patches = memoryPatches(snapshot, values);
   $("memory-dialog").close();
+  if (!patches.length) return;
+  const id = state.story.id;
   try {
-    const data = await mutate(() => api("PATCH", `/api/stories/${state.story.id}`, body));
+    const data = await mutate(async () => {
+      let result;
+      for (const patch of patches) result = await api("PATCH", `/api/stories/${id}`, patch);
+      return result;
+    });
     if (data && !data.error) {
       const info = el("span");
       await showTokenInfo(info);
@@ -644,6 +766,7 @@ function suggestPreset(model, backend) {
   if (backend === "openai_compat") return "modern_base"; // só texto puro
   if (/wayfarer|latitudegames|muse|harbinger|hearthfire|equinox/i.test(name)) return "wayfarer";
   if (/base/i.test(name)) return "modern_base";
+  if (backend === "ollama" && /qwen3[._-]5/i.test(name)) return "qwen35_narrative";
   return "local_chat";
 }
 
@@ -803,11 +926,12 @@ function fillQuickbar() {
   const tr = story.settings.translation || {};
   const argosReady = !state.translators || state.translators.installed;
   const trSelect = $("quick-translation");
-  const trCurrent = !tr.enabled ? "off" : (tr.engine === "llm" ? `llm|${tr.backend}|${tr.model}` : "argos");
+  const trCurrent = narrationLanguage() === "pt" ? "direct_pt" : !tr.enabled ? "off" : (tr.engine === "llm" ? `llm|${tr.backend}|${tr.model}` : "argos");
   groupOptions(
     trSelect,
     modelGroups((b) => CHAT_CAPABLE.has(b.id), "llm|", trCurrent.startsWith("llm|") ? trCurrent : ""),
-    [["off", "desligada (inglês)"], ["argos", argosReady ? "local (Argos)" : "local (Argos) — baixe em Modelos"]],
+    [["off", "Inglês direto"], ["direct_pt", "Português direto (sem tradutor)"],
+      ["argos", argosReady ? "Português com Argos" : "Português com Argos — baixe em Modelos"]],
   );
   selectValue(trSelect, trCurrent);
 }
@@ -824,28 +948,42 @@ async function onQuickModelChange() {
     body.reset_to_preset = preset;
     const label = (state.presets.find((p) => p.id === preset) || {}).label || preset;
     message += ` Preset trocado para "${label}" (os parâmetros estão em Depuração → Configurações).`;
+    message += preservePresetLanguage(body, preset);
   }
   await saveSettings(body, message);
 }
 
 async function onQuickTranslationChange() {
   const value = $("quick-translation").value;
-  let translation;
-  if (value === "off") translation = { enabled: false };
-  else if (value === "argos") translation = { enabled: true, engine: "argos" };
+  let patch;
+  if (value === "direct_pt") {
+    if (!CHAT_CAPABLE.has(state.story.backend) || !presetIsChat(suggestPreset(state.story.model, state.story.backend))) {
+      showNotice("Português direto precisa de um modelo de chat. Escolha o Qwen ou outro modelo de chat primeiro.", "warn");
+      fillQuickbar();
+      return;
+    }
+    patch = languagePatch("direct_pt");
+  } else if (value === "off" || value === "argos") patch = languagePatch(value === "off" ? "en" : "argos");
   else {
     const [, backend, ...rest] = value.split("|");
-    translation = { enabled: true, engine: "llm", backend, model: rest.join("|") };
+    patch = languagePatch("llm", backend, rest.join("|"));
   }
-  const message = !translation.enabled ? "Tradução desligada: a história aparece em inglês."
-    : translation.engine === "argos" ? "Tradução com o tradutor local (Argos)."
-      : `Tradução com ${translation.model}.`;
-  await saveSettings({ translation }, message);
+  const mode = value === "off" ? "en" : value.startsWith("llm|") ? "llm" : value;
+  await saveSettings(patch, languageHint(mode));
 }
 
 function toggleLlmFields(scope) {
-  const engine = scope.querySelector(".translation-engine");
+  const engine = scope.querySelector(".language-mode") || scope.closest("form")?.querySelector(".language-mode");
   scope.querySelectorAll("[data-llm-only]").forEach((n) => (n.hidden = !engine || engine.value !== "llm"));
+}
+
+function updateSettingsLanguage() {
+  const form = $("settings-form");
+  const mode = $("st-language-mode").value;
+  if (mode === "direct_pt") form.elements["prompt.mode"].value = "chat";
+  $("st-language-hint").textContent = languageHint(mode);
+  toggleLlmFields(form);
+  toggleChatFields();
 }
 
 function toggleChatFields() {
@@ -1173,7 +1311,7 @@ function onScenarioChange() {
     form.elements.title.value = "Aventura personalizada";
     form.elements.context.value = "";
     form.elements.opening.value = "";
-    setLanguage($("nm-translate").checked ? "pt" : "en");
+    setLanguage($("nm-language-mode").value === "en" ? "en" : "pt");
     return;
   }
   setLanguage("en"); // os cenários são escritos em inglês
@@ -1245,18 +1383,24 @@ function onNewBackendChange() {
   }
   form.elements.preset.value = suggestPreset(form.elements.model.value, backend);
   updateNewModelHint();
+  updateTranslationHint();
 }
 
 function updateTranslationHint() {
   const form = $("new-form");
-  const on = $("nm-translate").checked;
-  $("nm-translation").hidden = !on;
+  const mode = $("nm-language-mode").value;
+  $("nm-translation").hidden = mode !== "llm";
   toggleLlmFields($("nm-translation"));
-  let hint = "";
-  if (on && form.elements.translation_engine.value === "argos" && state.translators && !state.translators.installed) {
+  let hint = languageHint(mode);
+  if (mode === "argos" && state.translators && !state.translators.installed) {
     hint = "O tradutor local ainda não foi baixado: abra Modelos → Tradutores (uns 140 MB) antes de começar.";
-  } else if (on) {
-    hint = "Você escreve e lê em português; o modelo continua recebendo só inglês.";
+  } else if (mode === "direct_pt") {
+    hint = "O modelo recebe os textos acima como foram escritos e continua em português, sem tradutor. Cenários prontos começam em inglês e podem ser editados.";
+    if (!CHAT_CAPABLE.has(form.elements.backend.value) || !presetIsChat(form.elements.preset.value)) {
+      hint += " Escolha um modelo e um preset de chat para usar português direto.";
+    }
+  } else if ((mode === "argos" || mode === "llm") && form.elements.language.value === "pt") {
+    hint += " Os textos iniciais em português serão traduzidos para inglês pelo tradutor escolhido.";
   }
   $("nm-translation-hint").textContent = hint;
 }
@@ -1270,6 +1414,7 @@ async function openNewDialog() {
   if (!form.elements.model.value) {
     form.elements.backend.value = (state.story && state.story.backend) || "ollama";
     fillPicker("nm-model", form.elements.backend.value, (state.story && state.story.model) || state.defaultModel);
+    $("nm-language-mode").value = languageMode(state.story?.settings);
   }
   onNewBackendChange();
   updateTranslationHint();
@@ -1293,6 +1438,20 @@ async function refreshTranslatorState() {
   updateTranslationHint();
 }
 
+function newStoryBody(raw) {
+  const mode = raw.language_mode || "en";
+  return {
+    title: raw.title, context: raw.context, opening: raw.opening, memory: raw.memory,
+    backend: raw.backend, model: raw.model.trim(), preset: raw.preset,
+    language: raw.language || "en",
+    narration_language: mode === "direct_pt" ? "pt" : "en",
+    translate: mode === "argos" || mode === "llm",
+    translation_engine: mode === "llm" ? "llm" : "argos",
+    translation_backend: raw.translation_backend || "ollama",
+    translation_model: (raw.translation_model || "").trim(),
+  };
+}
+
 async function startNewStory(event) {
   event.preventDefault();
   const form = $("new-form");
@@ -1307,21 +1466,21 @@ async function startNewStory(event) {
     $("new-error").hidden = false;
     return;
   }
-  const body = {
-    title: raw.title, context: raw.context, opening: raw.opening, memory: raw.memory,
-    backend: raw.backend, model: raw.model.trim(), preset: raw.preset,
-    language: raw.language || "en",
-    translate: $("nm-translate").checked,
-    translation_engine: raw.translation_engine || "argos",
-    translation_backend: raw.translation_backend || "ollama",
-    translation_model: (raw.translation_model || "").trim(),
-  };
+  const mode = raw.language_mode || "en";
+  if (mode === "direct_pt" && (!CHAT_CAPABLE.has(raw.backend) || !presetIsChat(raw.preset))) {
+    $("new-error").textContent = "Português direto precisa de um modelo e preset de chat. Escolha o Qwen ou outro modelo de chat.";
+    $("new-error").hidden = false;
+    return;
+  }
+  const body = newStoryBody(raw);
   $("new-dialog").close();
   hideNotice();
   toggleEditing(false);
   const previous = state.story;
   const previousDisplay = state.display;
-  state.story = { id: null, title: body.title, opening: body.language === "en" ? body.opening : "", turns: [], backend: body.backend, model: body.model };
+  state.story = { id: null, title: body.title, opening: body.language === "en" || mode === "direct_pt" ? body.opening : "",
+    turns: [], backend: body.backend, model: body.model, field_languages: { opening: body.language },
+    settings: { prompt: { language: body.narration_language }, translation: { enabled: body.translate, engine: body.translation_engine } } };
   state.display = null;
   state.lastTurnIds = new Set();
   renderStory();
@@ -1559,7 +1718,8 @@ function renderContext(data) {
   $("ctx-meta").textContent = `Janela de ${data.num_ctx} tokens, ${data.num_predict} reservados para a resposta. `
     + `Contagem ${data.exact ? "exata" : "estimada"} (${data.tokenizer}).`
     + (data.prompt_mode === "chat" ? " Formato chat: a contagem inclui a instrução e as marcas de cada mensagem." : "");
-  $("ctx-note").hidden = !translationOn();
+  $("ctx-note").hidden = false;
+  $("ctx-note").textContent = `Narração atual em ${languageName(narrationLanguage())}. Os trechos abaixo estão no idioma original salvo; o histórico pode conter mais de um idioma.`;
   $("ctx-error").hidden = !data.error;
   $("ctx-error").textContent = data.error || "";
 
@@ -1619,12 +1779,12 @@ function fillSettings() {
   }
   $("preset-apply-select").value = story.settings.preset;
   const tr = story.settings.translation || {};
+  $("st-language-mode").value = languageMode(story.settings);
   fillPicker("st-model", story.backend, story.model);
   const trBackend = form.elements["translation.backend"];
   if (tr.backend && [...trBackend.options].some((o) => o.value === tr.backend)) trBackend.value = tr.backend;
   fillPicker("st-tr-model", trBackend.value, tr.model || "");
-  toggleLlmFields(form);
-  toggleChatFields();
+  updateSettingsLanguage();
 }
 
 function readSettings() {
@@ -1652,6 +1812,12 @@ function readSettings() {
       }
     } else value = field.value;
     patch[section][key] = value;
+  }
+  const language = languagePatch($("st-language-mode").value);
+  Object.assign(patch.prompt, language.prompt);
+  Object.assign(patch.translation, language.translation);
+  if ($("st-language-mode").value === "direct_pt" && !CHAT_CAPABLE.has(patch.backend || state.story.backend)) {
+    throw new Error("Português direto requer um backend com modo chat.");
   }
   return patch;
 }
@@ -1782,8 +1948,11 @@ function bind() {
   $("sc-name").addEventListener("input", recomposeSoon);
   $("sc-items").addEventListener("input", recomposeSoon);
   $("sc-next").addEventListener("click", () => recompose((state.composeIndex + 1) % state.composeCount));
-  $("nm-translate").addEventListener("change", () => {
-    if ($("nm-translate").checked && currentScenario && state.scenarios && currentScenario().id === "custom") setLanguage("pt");
+  $("nm-language-mode").addEventListener("change", () => {
+    const form = $("new-form");
+    if (state.scenarios && currentScenario().id === "custom" && !form.elements.context.value.trim() && !form.elements.opening.value.trim()) {
+      setLanguage($("nm-language-mode").value === "en" ? "en" : "pt");
+    }
     updateTranslationHint();
   });
 
@@ -1794,14 +1963,14 @@ function bind() {
   newForm.elements.backend.addEventListener("change", onNewBackendChange);
   bindPicker("nm-model", (value) => {
     newForm.elements.preset.value = suggestPreset(value, newForm.elements.backend.value);
+    updateTranslationHint();
   });
   bindPicker("nm-tr-model");
   bindPicker("st-model");
   bindPicker("st-tr-model");
-  document.querySelectorAll(".translation-engine").forEach((select) => select.addEventListener("change", () => {
-    toggleLlmFields(select.closest("fieldset"));
-    updateTranslationHint();
-  }));
+  $("st-language-mode").addEventListener("change", updateSettingsLanguage);
+  newForm.elements.preset.addEventListener("change", updateTranslationHint);
+  newForm.querySelectorAll('input[name="language"]').forEach((radio) => radio.addEventListener("change", updateTranslationHint));
 
   document.querySelectorAll("dialog [data-close]").forEach((b) =>
     b.addEventListener("click", () => b.closest("dialog").close()));
@@ -1818,7 +1987,15 @@ function bind() {
   document.querySelectorAll(".debug .tab").forEach((t) => t.addEventListener("click", () => selectTab(t.dataset.tab)));
   document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", () => copyFrom(b.dataset.copy, b)));
 
-  $("settings-form").elements["prompt.mode"].addEventListener("change", toggleChatFields);
+  $("settings-form").elements["prompt.mode"].addEventListener("change", () => {
+    const form = $("settings-form");
+    if (form.elements["prompt.mode"].value === "raw" && $("st-language-mode").value === "direct_pt") {
+      $("st-language-mode").value = "en";
+      $("st-language-hint").textContent = "Texto puro usa inglês. Para português direto, escolha Chat com instrução.";
+      toggleLlmFields(form);
+    }
+    toggleChatFields();
+  });
   $("settings-form").addEventListener("submit", (e) => {
     e.preventDefault();
     let patch;
@@ -1834,7 +2011,9 @@ function bind() {
   $("btn-apply-preset").addEventListener("click", () => {
     const select = $("preset-apply-select");
     const label = select.options[select.selectedIndex] ? select.options[select.selectedIndex].text : select.value;
-    saveSettings({ reset_to_preset: select.value }, `Preset aplicado: ${label}.`);
+    const body = { reset_to_preset: select.value };
+    const languageNotice = preservePresetLanguage(body, select.value);
+    saveSettings(body, `Preset aplicado: ${label}.${languageNotice}`);
   });
   $("raw-baseline").addEventListener("change", (e) => {
     const on = e.target.checked;

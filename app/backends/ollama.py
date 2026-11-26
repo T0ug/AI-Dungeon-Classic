@@ -92,8 +92,17 @@ class OllamaClient:
         )
 
     def _post(self, path: str, payload: dict[str, Any]) -> httpx.Response:
+        timeout = self._client.timeout
+        if payload.get("options", {}).get("num_ctx", 0) > 8192 and timeout.read is not None:
+            # Um histórico de ~9k tokens levou 173 s em CPU no teste de 16k.
+            # A primeira avaliação precisa de margem além dos 180 s normais;
+            # mantém os limites de conexão/escrita e timeouts maiores do usuário.
+            timeout = httpx.Timeout(
+                connect=timeout.connect, read=max(timeout.read, 300.0),
+                write=timeout.write, pool=timeout.pool,
+            )
         try:
-            return self._client.post(path, json=payload)
+            return self._client.post(path, json=payload, timeout=timeout)
         except httpx.TimeoutException as exc:
             raise BackendTimeout(
                 "O Ollama demorou demais para responder. O modelo pode estar carregando; tente de novo."

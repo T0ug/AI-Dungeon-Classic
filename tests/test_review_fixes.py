@@ -139,7 +139,7 @@ def test_truncated_think_is_rejected_and_retried(story):
 
 
 def test_chat_presets_do_not_stop_at_the_marker():
-    for name in ("api_chat", "wayfarer", "local_chat"):
+    for name in ("api_chat", "wayfarer", "local_chat", "qwen35_narrative"):
         assert ">" not in preset_settings(name).inference.stop
     assert preset_settings("classic_2019").inference.stop == [">", "<|endoftext|>"]
     assert ">" in preset_settings("modern_base").inference.stop

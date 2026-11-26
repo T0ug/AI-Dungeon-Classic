@@ -13,15 +13,14 @@ from typing import Any
 
 from .action_formatter import PLAYER_MODES, EmptyActionError, Mode, format_action
 from .backends.base import BackendError, CompletionBackend
-from .config import AGENCY_MODES, preset_settings
+from .config import AGENCY_MODES, preset_settings, system_prompt_for_language
 from .context_manager import BuiltContext, ContextManager, ContextTooLarge
 from .output_processor import ValidationSettings, apply_player_agency, find_rejection, process_output
 from .story import Story, Turn
 from .text_utils import standardize_punctuation
 from .tokenizer import Tokenizer, get_tokenizer
 
-# Modo chat: textos das mensagens de usuário que não vêm do jogador (em inglês,
-# como tudo o que o modelo vê).
+# Modo chat: instruções internas em inglês ou português conforme a narração.
 CHAT_START = "(Start the story.)"
 CHAT_CONTINUE_STORY = "(Continue the story.)"
 CHAT_CONTINUE = "(Continue.)"
@@ -30,6 +29,13 @@ CHAT_OPENING = (
     "finish that sentence. Do not repeat the opening.\n\n"
 )
 CHAT_SETTING = "Story setting:"
+CHAT_START_PT = "(Comece a história.)"
+CHAT_CONTINUE_STORY_PT = "(Continue a história em português.)"
+CHAT_CONTINUE_PT = "(Continue em português.)"
+CHAT_OPENING_PT = (
+    "Continue esta abertura de onde ela parou, em português brasileiro. "
+    "Se ela terminar no meio de uma frase, complete essa frase. Não repita a abertura.\n\n"
+)
 # Separa, em result_raw, a saída bruta de cada continuação automática.
 EXTENSION_MARK = "\n\n[continuação automática {n}]\n"
 
@@ -197,7 +203,7 @@ class StoryEngine:
         if mode is Mode.CONTINUE and not story.turns:
             # Sem turnos (abertura ainda não gerada ou desfeita): continuar = gerar a abertura.
             return self.start(story)
-        formatted = format_action(mode, text)
+        formatted = format_action(mode, text, language=story.settings.prompt.language)
         return self._run(story, story.turns, mode, text, formatted)
 
     def retry(self, story: Story) -> GenerationReport:
@@ -213,6 +219,7 @@ class StoryEngine:
             last.action_formatted,
             replace_last=True,
             avoid=[last.result],
+            action_language=last.action_language,
         )
         if report.accepted:
             story.turns[-1].input_translation = last.input_translation
@@ -328,8 +335,9 @@ class StoryEngine:
                              "included": inside, "reason": None if inside else reason, "index": index})
 
         chat = self._chat(story)
-        if chat and story.settings.prompt.system_prompt.strip():
-            add("system", "Instrução (system)", story.settings.prompt.system_prompt.strip(), True)
+        system = system_prompt_for_language(story.settings.prompt)
+        if chat and system:
+            add("system", "Instrução (system)", system, True)
         if story.context.strip():
             add("context", "Contexto permanente", story.context, True)
         if story.memory.strip():
@@ -355,6 +363,7 @@ class StoryEngine:
             "warnings": built.warnings if built else [],
             "sections": sections,
             "prompt_mode": "chat" if chat else "raw",
+            "language": story.settings.prompt.language,
         }
 
     # -- interno -------------------------------------------------------------
@@ -364,6 +373,13 @@ class StoryEngine:
         return story.settings.prompt.mode == "chat"
 
     def _build(self, story: Story, turns: list[Turn], mode: Mode, formatted: str) -> BuiltContext:
+        if story.settings.prompt.language not in ("en", "pt"):
+            raise ValueError("Idioma de narração inválido.")
+        if story.settings.prompt.language == "pt":
+            if not self._chat(story):
+                raise ValueError("Português direto precisa do formato chat e de um modelo multilíngue.")
+            if story.settings.translation.enabled:
+                raise ValueError("Português direto não usa tradutor. Desligue a tradução.")
         inference = story.settings.inference
         common = dict(
             context=story.context,
@@ -405,11 +421,11 @@ class StoryEngine:
         return built
 
     @staticmethod
-    def _chat_action(mode: str, formatted: str) -> str:
+    def _chat_action(mode: str, formatted: str, language: str = "en") -> str:
         """Mensagem de usuário de uma ação: "> You open the door." (Do/Say),
         o texto escrito (Story) ou um pedido para continuar (Continuar)."""
         if mode == Mode.CONTINUE.value:
-            return CHAT_CONTINUE_STORY
+            return CHAT_CONTINUE_STORY_PT if language == "pt" else CHAT_CONTINUE_STORY
         if mode in (Mode.DO.value, Mode.SAY.value):
             return re.sub(r"\s*\n\s*", " ", formatted).strip()
         return formatted.strip()
@@ -431,9 +447,11 @@ class StoryEngine:
         Mensagens seguidas do mesmo papel são unidas.
         """
         header = "\n\n".join(part.strip() for part in (story.context, story.memory) if part.strip())
-        system = story.settings.prompt.system_prompt.strip()
+        language = story.settings.prompt.language
+        system = system_prompt_for_language(story.settings.prompt)
+        setting_label = "Contexto da história:" if language == "pt" else CHAT_SETTING
         if header:
-            system = f"{system}\n\n{CHAT_SETTING}\n{header}" if system else f"{CHAT_SETTING}\n{header}"
+            system = f"{system}\n\n{setting_label}\n{header}" if system else f"{setting_label}\n{header}"
         messages: list[dict] = []
 
         def add(role: str, content: str) -> None:
@@ -447,20 +465,22 @@ class StoryEngine:
 
         if mode is Mode.START:
             opening = story.opening.rstrip()
-            add("user", CHAT_OPENING + opening if opening.strip() else CHAT_START)
+            start = CHAT_START_PT if language == "pt" else CHAT_START
+            opening_instruction = CHAT_OPENING_PT if language == "pt" else CHAT_OPENING
+            add("user", opening_instruction + opening if opening.strip() else start)
             return system, messages
 
         opening = story.opening
         if turns and turns[0].mode == Mode.START.value:
             opening += turns[0].result
         if include_opening and opening.strip():
-            add("user", CHAT_START)
+            add("user", CHAT_START_PT if language == "pt" else CHAT_START)
             add("assistant", opening)
         for i in window:
             turn = turns[i]
-            add("user", self._chat_action(turn.mode, turn.action_formatted))
+            add("user", self._chat_action(turn.mode, turn.action_formatted, turn.action_language))
             add("assistant", turn.result)
-        add("user", self._chat_action(mode.value, formatted))
+        add("user", self._chat_action(mode.value, formatted, language))
         return system, messages
 
     @staticmethod
@@ -486,8 +506,10 @@ class StoryEngine:
         action_formatted: str,
         replace_last: bool = False,
         avoid: list[str] | None = None,
+        action_language: str | None = None,
     ) -> GenerationReport:
         settings = story.settings
+        language = settings.prompt.language
         backend = self.backend_for(story)
         chat = self._chat(story)
         if chat and not hasattr(backend, "complete_chat"):
@@ -537,10 +559,10 @@ class StoryEngine:
         for _ in range(1 + max(0, settings.generation.max_retries)):
             seed = new_seed()
             result = generate(seed)
-            processed = process_output(result.text, after_newline=after_newline)
+            processed = process_output(result.text, after_newline=after_newline, language=language)
             if chat:
                 processed.text = _glue_start(processed.text, after_newline)
-            processed.text, note, rejection = apply_player_agency(processed.text, action_formatted, agency)
+            processed.text, note, rejection = apply_player_agency(processed.text, action_formatted, agency, language=language)
             if note:
                 processed.notes.append(note)
             rejection = rejection or find_rejection(processed.text, previous, validation)
@@ -617,6 +639,8 @@ class StoryEngine:
             action_formatted=action_formatted,
             result_raw=result_raw,
             result=text,
+            action_language=action_language or language,
+            result_language=language,
             seed=final.seed,
             prompt=built.prompt,
             metrics={
@@ -662,6 +686,7 @@ class StoryEngine:
         reprovado ou um erro do backend encerra as continuações e mantém o texto
         aceito até ali."""
         gen = story.settings.generation
+        language = story.settings.prompt.language
         extensions: list[dict[str, Any]] = []
         if gen.min_words <= 0 or count_words(text) >= gen.min_words:
             return text, extensions
@@ -669,7 +694,8 @@ class StoryEngine:
         while count_words(text) < gen.min_words and len(extensions) < max(0, gen.max_extensions):
             extra = None
             if chat:
-                extra = [{"role": "assistant", "content": text.strip()}, {"role": "user", "content": CHAT_CONTINUE}]
+                extra = [{"role": "assistant", "content": text.strip()},
+                         {"role": "user", "content": CHAT_CONTINUE_PT if language == "pt" else CHAT_CONTINUE}]
                 prompt = render_messages(built.system, built.messages + extra)
                 cont_after_newline = False
             else:
@@ -689,8 +715,8 @@ class StoryEngine:
                 })
                 notes.append(f"continuação automática falhou: {exc}")
                 break
-            piece = process_output(result.text, after_newline=cont_after_newline)
-            piece.text, note, rejection = apply_player_agency(piece.text, action_formatted, agency)
+            piece = process_output(result.text, after_newline=cont_after_newline, language=language)
+            piece.text, note, rejection = apply_player_agency(piece.text, action_formatted, agency, language=language)
             if note:
                 piece.notes.append(note)
             if not rejection and not piece.is_empty:

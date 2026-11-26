@@ -54,6 +54,41 @@ def test_timeout():
         client_with(handler).complete("x", "aidungeon", InferenceSettings(), seed=1)
 
 
+@pytest.mark.parametrize("use_chat", [False, True], ids=["raw", "chat"])
+@pytest.mark.parametrize("num_ctx,timeout,expected_read", [
+    (1024, 180.0, 180.0),
+    (8192, 180.0, 180.0),
+    (16384, 180.0, 300.0),
+    (16384, 600.0, 600.0),
+    (16384, httpx.Timeout(180.0, connect=7.0, write=11.0, pool=13.0), 300.0),
+    (16384, httpx.Timeout(180.0, read=None, connect=7.0, write=11.0, pool=13.0), None),
+], ids=["classic", "8k-boundary", "16k", "longer-custom", "separate-phases", "unlimited-read"])
+def test_large_context_extends_only_finite_read_timeout(use_chat, num_ctx, timeout, expected_read):
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.extensions["timeout"]))
+        return httpx.Response(200, json={"response": "It rains.", "message": {"content": "It rains."}})
+
+    original = httpx.Timeout(timeout).as_dict()
+    backend = OllamaClient(timeout=timeout, transport=httpx.MockTransport(handler))
+
+    def generate(context):
+        settings = InferenceSettings(num_ctx=context)
+        if use_chat:
+            backend.complete_chat("Narrate.", [{"role": "user", "content": "Wait."}], "test", settings, 1)
+        else:
+            backend.complete("You wait.", "test", settings, 1)
+
+    try:
+        generate(num_ctx)
+        generate(1024)  # uma chamada maior não altera permanentemente o timeout do cliente
+    finally:
+        backend.close()
+
+    assert seen == [{**original, "read": expected_read}, original]
+
+
 def test_model_not_found():
     def handler(request):
         return httpx.Response(404, json={"error": "model 'nope' not found"})
