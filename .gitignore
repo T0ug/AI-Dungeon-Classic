@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.cache/
+saves/
+build/
+dist/
+
+# Configuração local do ambiente de desenvolvimento
+.claude/
+CLAUDE.md

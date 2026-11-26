@@ -1,0 +1,498 @@
+# AI Dungeon Classic — harness local
+
+Recriação local da experiência do AI Dungeon 2 (2019): o modelo GPT-2 XL ajustado
+para o AI Dungeon roda no Ollama, e este programa faz o que o código original fazia
+em volta dele — monta o prompt, formata as ações, corta o que o modelo inventa e
+guarda a história.
+
+Não é um chatbot. No preset Classic 2019, o modelo recebe uma narrativa incompleta e a
+continua (`/api/generate` com `raw: true`, sem system prompt, sem template de chat). Para
+modelos de chat atuais há um **modo chat** opcional (veja "Formato do prompt").
+
+> **Versão 0.6**: núcleo narrativo, testes, interface com
+> Do/Say/Story/Continuar/Tentar de novo/Desfazer/Editar, memória, cenários prontos,
+> carregar e exportar aventuras, painel de depuração, salvamento automático, outros
+> modelos (Ollama, servidores `/v1/completions`, OpenAI, Claude e 9router), Raw Baseline,
+> Strict Player Agency, **jogar em português** com tradução PT↔EN e, na 0.6, **modo chat**
+> para modelos de chat, **tamanho mínimo da resposta** e remoção do raciocínio `<think>`.
+
+Há três jeitos de rodar:
+
+| Jeito | Para quê |
+|---|---|
+| **Instalador** (`AIDungeonClassic-Setup-<versão>.exe`) | Jogar em outra máquina: instala o jogo com janela própria e um Ollama embutido. Veja "Instalador". |
+| `desktop.bat` | Janela própria, rodando pelo código-fonte deste projeto. |
+| `start.bat` | No navegador, em <http://127.0.0.1:8000>. |
+
+## Requisitos
+
+- Windows 10/11
+- Python 3.10 ou mais novo (testado com 3.12)
+- [Ollama](https://ollama.com) com o modelo `aidungeon` criado
+  (GGUF: [lukasstraub2/gpt2-aidungeon2-gguf](https://huggingface.co/lukasstraub2/gpt2-aidungeon2-gguf))
+
+## Instalação
+
+Dê dois cliques em `setup.bat`. Ele:
+
+1. cria o ambiente virtual em `.venv`;
+2. instala as dependências de `requirements.txt`;
+3. baixa o tokenizer do GPT-2 para `.cache/tiktoken` (única etapa que usa internet);
+4. verifica se o Ollama está rodando e se o modelo `aidungeon` existe.
+
+## Como jogar
+
+Dê dois cliques em `start.bat`. O jogo abre em <http://127.0.0.1:8000> (só nesta máquina).
+
+| Controle | O que faz |
+|---|---|
+| **Do** | Uma ação. `open the door` vira `> You open the door.` e `I search my bag` vira `> You search your bag.` |
+| **Say** | Uma fala. `Who are you?` vira `> You say "Who are you?"` |
+| **Story** | Um trecho que você escreve direto na narrativa, sem marcador. O modelo continua a partir dele. |
+| **Continuar** | O modelo segue a história sem nova ação. Enter com a caixa vazia faz o mesmo (como no original). |
+| **Tentar de novo** | Gera de novo só o último resultado, mantendo a ação. |
+| **Desfazer** | Remove o último turno inteiro. |
+| **Editar** | Liga o modo de edição: clique em qualquer trecho (abertura, ação ou resultado) para alterá-lo. Ao editar um turno antigo, você escolhe manter ou descartar os turnos seguintes. O texto editado entra no prompt como está. |
+| **Memória** | Fatos que o modelo deve lembrar, escritos como narrativa. Entram logo depois do contexto permanente e nunca saem do prompt. O mesmo diálogo edita o contexto permanente e o título, e mostra quantos tokens o próximo prompt vai usar. |
+| **Carregar** | Lista as aventuras salvas, exporta a atual em texto (.txt) ou JSON e importa um JSON exportado (por exemplo, de outra máquina). **Apagar** manda a aventura para a Lixeira do Windows, de onde dá para restaurar. |
+| **Contexto** | Painel à direita com o que o modelo recebe agora, em texto: contexto permanente, memória, abertura e cada turno, com os tokens de cada trecho. No topo, uma barra de tokens usados e livres. Trechos que ficaram de fora (janela de turnos ou falta de espaço) aparecem recolhidos, com o motivo. Atualiza a cada jogada. |
+| **Modelo / Tradução** (embaixo da caixa de texto, lado a lado) | Troca o modelo do jogo ou o tradutor no meio da aventura. Se o tipo de modelo mudar (por exemplo, de GPT-2 para um modelo de chat), o preset é trocado junto e a tradução continua como estava. |
+| **Modelos** | Três abas. **Modelos locais**: qual Ollama está em uso, modelos instalados (com opção de remover) e downloads com barra de progresso. **Provedores de API**: chaves e endereços de OpenAI, Claude, 9router e `/v1/completions`. **Tradutores**: baixar ou remover o tradutor local. |
+| **Original (EN)** | Com a tradução ligada, mostra o texto em inglês que o modelo vê. |
+| **Nova aventura** | Cenários prontos (Fantasia, Mistério, Apocalipse, Cyberpunk, Medieval) ou Personalizado. Você escolhe classe, nome e inventário; o contexto e a abertura são montados e continuam editáveis. "Outra abertura" troca a cena inicial. |
+| **Raw baseline** | Mostra, abaixo de cada turno, a saída bruta do modelo antes do pós-processamento. Veja "Raw Baseline" abaixo. |
+| **Depuração** | Prompt exato enviado, resposta bruta e processada, tokens, tokens/s, seed, turnos dentro e fora do contexto, tentativas rejeitadas. "Pré-visualizar próximo prompt" monta o prompt de um Continuar sem chamar o modelo. |
+| **Configurações** | Modelo, backend, preset, formato do prompt (texto puro ou chat, com a instrução de sistema) e todos os parâmetros de inferência, contexto e geração desta aventura. |
+
+Escreva as aventuras em inglês: o modelo foi treinado em inglês.
+Shift+Enter quebra linha na caixa de texto.
+
+Os cenários só montam o texto inicial ("You are Kai, a hacker living in the neon-lit
+megacity of New Kowloon. You have a cyberdeck and a stolen access card."). Não há
+missões, combate nem inventário controlado pelo programa: o mundo surge da narrativa,
+como no original.
+
+A primeira geração depois de abrir o Ollama demora mais, porque o modelo é carregado
+na memória. Em CPU, espere algo como 5 a 10 tokens por segundo.
+
+## Instalador
+
+`build.bat` gera dois resultados:
+
+- `dist\AI Dungeon Classic\`: o programa (cerca de 40 MB), que já roda sem instalar;
+- `dist\installer\AIDungeonClassic-Setup-<versão>.exe`: o instalador, que precisa do
+  [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install --id JRSoftware.InnoSetup -e`).
+
+Antes de empacotar, o `build.bat` roda os testes e copia um Ollama mínimo do Ollama
+instalado nesta máquina para `build\ollama` (`packaging\collect_ollama.py`). Sem Ollama
+instalado, ele reaproveita a cópia que já estiver em `build\ollama`; não apague essa pasta.
+O `desktop.bat` e o `start.bat` também usam essa cópia quando não há outro Ollama.
+
+O instalador:
+
+- instala só para o seu usuário, sem pedir administrador, em `%LOCALAPPDATA%\Programs\AI Dungeon Classic`;
+- cria atalho no menu Iniciar (e na área de trabalho, se você marcar);
+- traz o **Ollama embutido** em `ollama\`: o `ollama.exe` com as bibliotecas de CPU e o Vulkan,
+  cerca de 126 MB. Ficam de fora as bibliotecas CUDA e ROCm (mais de 3 GB).
+
+Onde fica cada coisa no app instalado:
+
+| O quê | Onde |
+|---|---|
+| Aventuras | `%APPDATA%\AI Dungeon Classic\saves` (continuam lá se você desinstalar) |
+| Logs (jogo e Ollama embutido) | `%APPDATA%\AI Dungeon Classic\logs` |
+| Modelos | pasta padrão do Ollama, `%USERPROFILE%\.ollama\models` |
+
+**Qual Ollama o jogo usa.** Ao abrir, o jogo procura nesta ordem:
+
+1. um Ollama que já esteja aberto;
+2. o Ollama instalado no Windows;
+3. o embutido.
+
+Nos casos 2 e 3, é o jogo que inicia o Ollama, e ele o encerra quando você fecha a janela.
+O embutido roda na CPU e usa a placa de vídeo pelo Vulkan quando ela for dedicada (placas
+integradas são ignoradas). Para tirar o máximo de uma placa NVIDIA ou AMD, instale o Ollama
+oficial: o jogo passa a usá-lo no lugar do embutido.
+
+**Primeira vez numa máquina nova:** instale, abra o jogo, clique em **Modelos** e baixe o
+"AI Dungeon 2" (2,1 GB).
+
+A janela usa o WebView2 da Microsoft, que já vem no Windows 11. No Windows 10, se a janela
+não abrir, instale o "Microsoft Edge WebView2 Runtime".
+
+## Modelos
+
+O botão **Modelos** mostra qual Ollama está em uso e lista os modelos instalados, com
+tamanho, família e quantização; cada um pode ser removido. Também oferece para baixar:
+
+| Modelo | Origem | Tamanho | Nome no jogo |
+|---|---|---|---|
+| AI Dungeon 2 (GPT-2 XL 1.5B) | `hf.co/lukasstraub2/gpt2-aidungeon2-gguf:Q8_0` (MIT) | 2,1 GB | `aidungeon` |
+| Qwen3 1.7B Base Q8_0 | `hf.co/mradermacher/Qwen3-1.7B-Base-GGUF:Q8_0` (Apache-2.0) | 1,8 GB | `qwen3-1.7b-base` |
+| Qwen3 1.7B Base Q4_K_M | `hf.co/mradermacher/Qwen3-1.7B-Base-GGUF:Q4_K_M` (Apache-2.0) | 1,1 GB | `qwen3-1.7b-base-q4` |
+| Wayfarer 2 12B (LatitudeGames) | `hf.co/LatitudeGames/Wayfarer-2-12B-GGUF:Q4_K_M` (Apache-2.0) | 7,5 GB | `wayfarer-2-12b` |
+| Impish LLaMA 3B (roleplay) | `hf.co/SicariusSicariiStuff/Impish_LLAMA_3B_GGUF:Q4_K_M` (Llama 3.2) | 2,0 GB | `impish-3b` |
+
+**Qual escolher.** Para este harness, o formato do modelo pesa mais que o tamanho. Modelos de
+**chat** (como `qwen3.5:2b` ou `qwen3:0.6b`) em texto puro muitas vezes respondem como
+assistente ("Por favor, escreva um trecho…"); por isso eles usam o preset "Modelo de chat local",
+que manda a história como conversa, com instrução de narrador (veja "Formato do prompt").
+Funcionam melhor:
+
+- **Wayfarer 2 12B**, da LatitudeGames, a empresa do AI Dungeon: treinado com aventuras em
+  segunda pessoa no formato "> You…", com falha e morte de verdade e sem o otimismo dos
+  modelos de chat. Usa o preset "Wayfarer / LatitudeGames" (os valores da página do modelo). Pede
+  uns 8 GB de RAM ou de memória de vídeo; numa máquina só com CPU e 8 GB fica lento ou não cabe.
+- **Impish LLaMA 3B**: roleplay e aventura, pouco censurado, leve o bastante para a CPU.
+- **aidungeon** (GPT-2 de 2019): continua sendo o mais fiel ao original e não tem filtro.
+
+Em "Outro modelo" você baixa qualquer nome da biblioteca do Ollama ou qualquer GGUF do Hugging
+Face (`hf.co/usuário/repositório:quantização`), com um apelido opcional. O download corre em
+segundo plano e pode ser cancelado. O arquivo do `aidungeon` no Hugging Face é o mesmo GGUF
+usado para criar o modelo local deste projeto (mesmo sha256).
+
+## Outros modelos
+
+O modelo, o backend e o preset são escolhidos em **Nova aventura** (bloco "Modelo") e
+podem ser trocados no meio da história em **Depuração → Configurações**. Trocar o
+modelo de uma aventura em andamento é um bom experimento: mesma história, mesmo
+harness, outro modelo.
+
+**Backends**
+
+| Backend | Quando usar |
+|---|---|
+| Ollama | Qualquer modelo instalado no Ollama. Texto puro: `/api/generate` com `raw: true`. Modo chat: `/api/chat`. |
+| `/v1/completions` | llama.cpp (`llama-server`), KoboldCpp, LM Studio, vLLM. Só texto puro: nunca `/v1/chat/completions`. Endereço em `AIDC_COMPAT_URL`. No modo chat, o jogo avisa e pede o formato "Texto puro". |
+
+O endpoint `/v1/completions` do próprio Ollama aplica o template de chat a modelos de chat
+e de raciocínio (como o `qwen3`), e a resposta volta vazia. Para modelos do Ollama, use o
+backend Ollama.
+
+**Presets**
+
+| Preset | Para | Formato | Diferenças |
+|---|---|---|---|
+| Classic 2019 | o GPT-2 do AI Dungeon | texto puro | os valores da tabela abaixo |
+| Modelo base moderno | Qwen3-Base, Llama base e parecidos | texto puro | contexto 4096 (prompt até 3500), 16 turnos, abertura fica enquanto couber, temperature 0.7, repeat_penalty 1.1 sobre os últimos 256 tokens, 80 tokens por geração, contagem de tokens estimada, tamanho mínimo de 25 palavras |
+| Modelo de chat local (Ollama) | qwen3.5, Llama Instruct, Impish e outros modelos de chat | chat | contexto 8192 (prompt até 7000), 30 turnos, abertura fica enquanto couber, temperature 0.8, top_p 0.95, top_k 40, repeat_penalty 1.05 sobre 256 tokens, 250 tokens por geração, stop `<\|im_end\|>`, `<\|eot_id\|>`, `<end_of_turn>` |
+| Wayfarer / LatitudeGames | Wayfarer, Muse, Harbinger... | chat | contexto 8192 (prompt até 7000), 30 turnos, temperature 0.8, repeat_penalty 1.05, 150 tokens, stop `<\|im_end\|>`, `<\|endoftext\|>` |
+| Modelo de chat por API | OpenAI, Claude, 9router | chat | prompt até 6000 tokens, 30 turnos, 1 nova tentativa, sem stop |
+
+O preset é sugerido pelo backend e pelo nome do modelo:
+
+| Modelo | Preset |
+|---|---|
+| backend OpenAI, Claude ou 9router | Modelo de chat por API |
+| `aidungeon`, `gpt2`, `gpt-2` | Classic 2019 |
+| `wayfarer`, `latitudegames`, `muse`, `harbinger`, `hearthfire`, `equinox` | Wayfarer / LatitudeGames |
+| nome com `base` | Modelo base moderno |
+| os demais modelos do Ollama | Modelo de chat local |
+| os demais no `/v1/completions` (só texto puro) | Modelo base moderno |
+
+Aplicar um preset substitui todos os parâmetros da aventura, inclusive o formato do prompt
+(a tradução fica como está). Trocar o modelo na barra de baixo aplica o preset sugerido.
+
+**Texto puro: use modelos base.** No texto puro o harness entrega uma narrativa incompleta
+para o modelo continuar. Modelos de chat (como o `qwen3:0.6b` da biblioteca do Ollama) até
+continuam o texto, mas escapam para frases de assistente ("Answer:", "Describe what would
+happen next..."); para eles, use o modo chat. Para o Qwen3-1.7B-Base, baixe um GGUF da
+versão **Base** e:
+
+- no Ollama: crie um `Modelfile` com `FROM ./arquivo.gguf` e rode `ollama create qwen3-base -f Modelfile`;
+- ou no llama.cpp: `llama-server -m arquivo.gguf --port 8080` e escolha o backend `/v1/completions`.
+
+**Contagem de tokens.** Para o GPT-2 a contagem é exata (tiktoken `gpt2`). Para outros
+modelos não há tokenizer local: o preset moderno estima 3 caracteres por token, o que conta
+tokens a mais e deixa margem para o prompt não passar do `num_ctx`. O painel de depuração
+mostra a contagem real do backend ao lado da estimada.
+
+### Formato do prompt: texto puro ou chat
+
+Em **Configurações → Formato do prompt**:
+
+| Formato | O que o modelo recebe |
+|---|---|
+| Texto puro (como em 2019) | A narrativa como um texto só, para continuar: contexto, memória, abertura, `> You ...` e resultados. Ollama: `/api/generate` com `raw: true`. Padrão do Classic 2019 e do modelo base moderno. |
+| Chat com instrução | Mensagens: uma instrução de sistema (editável, em inglês) seguida do contexto permanente e da memória (`Story setting:`), e a história como conversa. Ollama: `/api/chat`; OpenAI, Claude e 9router: a mesma conversa estruturada. Padrão dos presets de chat local, Wayfarer e chat por API. |
+
+A instrução padrão parte da recomendada pelo Wayfarer 2 ("You're a masterful storyteller and
+gamemaster. Write in second person present tense...") e acrescenta as regras do harness:
+continuar a história depois da ação, um ou dois parágrafos, nunca escrever as ações ou falas do
+jogador, nunca começar uma linha com `>`, sem comentários, títulos ou markdown.
+
+A conversa no modo chat:
+
+```
+[system]     instrução + "Story setting:" + contexto permanente + memória
+[user]       (Start the story.)                         ← só com a abertura no contexto
+[assistant]  abertura + a continuação gerada
+[user]       > You open the door.                       ← Do/Say; Story: o texto; Continuar: (Continue the story.)
+[assistant]  resultado do turno
+...
+[user]       a ação atual
+```
+
+- A seleção de turnos e o orçamento são os mesmos do texto puro (janela de turnos, abertura,
+  limite de tokens); a contagem considera a instrução e a marca de cada mensagem.
+- Na primeira geração, a mensagem pede para continuar a abertura exatamente de onde ela para.
+- O pós-processamento é o mesmo (corte no `>`, frase incompleta, aspas...), assim como Raw
+  Baseline, tradução, Strict Player Agency, Tentar de novo, Editar e Desfazer.
+- O painel de depuração mostra as mensagens em blocos `[system]`, `[user]` e `[assistant]`, e o
+  painel Contexto ganha a seção "Instrução (system)" no topo.
+- Aventuras salvas antes da 0.6 abrem em texto puro.
+
+**Raciocínio `<think>`.** Modelos com raciocínio (como o qwen3.5) às vezes escrevem
+`<think>…</think>` antes da resposta. O pós-processamento remove esses blocos (e os de
+`<thinking>`) antes de tudo; uma abertura sem fechamento corta dali até o fim, e um
+fechamento solto descarta o que vem antes dele. Uma tag sem o `>` no fim do texto (`<think`,
+quando o servidor parou no stop `>` da própria tag) também conta como abertura sem fechamento.
+Por isso os presets em modo chat não mandam `>` no stop: o corte no `>` fica com o
+pós-processamento. Quando o raciocínio estava no começo de uma continuação no meio da frase, o
+espaço que separa a resposta do texto anterior é mantido. No modo chat o Ollama já recebe
+`"think": false`.
+
+### Tamanho mínimo da resposta
+
+Em **Configurações → Geração**: "Tamanho mínimo" (palavras; 0 = desligado) e "Continuações
+automáticas" (máximo, padrão 2). Quando uma resposta aceita tem menos palavras que o mínimo, o
+jogo gera uma continuação do **mesmo turno**, com seed nova, e junta ao texto:
+
+- texto puro: o prompt é o original + o texto aceito até agora;
+- chat: as mesmas mensagens + a resposta parcial (assistente) + `(Continue.)` (usuário).
+
+A continuação passa pelo pós-processamento, pelo Strict Player Agency e pelas mesmas checagens de
+repetição de uma resposta (frase repetida no texto unido, parecida demais com o resultado anterior
+ou com o próprio texto já aceito); uma continuação reprovada é descartada. Para se vier vazia ou
+for descartada, se o backend der erro (o texto já aceito fica), se o prompt da continuação mais
+o `num_predict` não couber no `num_ctx`, ou depois do número máximo de continuações; uma resposta que continua curta é aceita assim mesmo, com uma nota. As
+continuações aparecem no painel de depuração (seed e texto) e a saída bruta delas fica no turno,
+depois de `[continuação automática N]`. O Classic 2019 deixa o mínimo em 0, como em 2019.
+
+## Provedores de API: OpenAI, Claude e 9router
+
+Em **Modelos → Provedores de API** você cola a chave e clica em **Salvar**. O jogo testa
+a conexão e lista os modelos. Depois, em **Nova aventura** ou em **Configurações**, escolha o
+backend e o modelo **numa lista**, sem precisar saber o nome exato. "Outro (digitar)…" aceita
+qualquer nome.
+
+| Provedor | Endereço padrão | Chave |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | obrigatória (platform.openai.com) |
+| Claude (Anthropic) | `https://api.anthropic.com` | obrigatória (console.anthropic.com) |
+| 9router | `http://localhost:20128/v1` | a do painel do 9router, se ele pedir |
+| `/v1/completions` | `http://127.0.0.1:8080/v1` | opcional |
+
+- As chaves ficam em `%APPDATA%\AI Dungeon Classic\providers.json`, criptografadas com a proteção
+  de dados do Windows (DPAPI): só o seu usuário, nesta máquina, consegue lê-las. Elas nunca
+  vão para os saves, para a exportação nem de volta para a interface. Sem chave salva, valem
+  as variáveis `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` e `NINEROUTER_API_KEY`.
+- Essas APIs só têm modo de **chat**. Com o preset de API (formato "Chat com instrução"), o jogo
+  manda a conversa estruturada: a instrução de sistema, as ações como mensagens do usuário e a
+  história como respostas do assistente (veja "Formato do prompt"). No formato "Texto puro", a
+  história inteira vai numa mensagem só, com uma instrução de narrador fixa. Nos dois casos a
+  resposta passa pelo mesmo pós-processamento dos modelos locais. Não é o "texto puro" de 2019:
+  é uma comparação com modelos de chat.
+- Use o preset **Modelo de chat por API**, sugerido sozinho: prompt de até 6000 tokens, 30 turnos
+  de memória e 1 nova tentativa. **OpenAI e Claude cobram por uso.**
+- Modelos novos recusam alguns parâmetros (por exemplo, `temperature` ou `stop` nos modelos de
+  raciocínio). Quando a API recusa um, o jogo tenta de novo sem ele e lembra disso.
+
+## Jogar em português (tradução PT↔EN)
+
+O GPT-2 do AI Dungeon só entende inglês. Com a tradução ligada, você escreve e lê em português e
+o modelo continua vendo **só inglês**:
+
+```
+você escreve "empurro a laje com meu cajado"
+  → português→inglês   "I push the slab with my staff"
+  → formatador          "> You push the slab with your staff."
+  → modelo (só inglês)  "You shove the slab away from the door..."
+  → inglês→português    "Você empurra a laje para longe da porta..."   (o que aparece na tela)
+```
+
+- **Ligar:** em Nova aventura ("Jogar em português") ou em Configurações → Tradução. Ao ligar
+  numa aventura em andamento, a história inteira é traduzida.
+- **Contexto, abertura e memória** podem ser escritos em português (marque "português" em "Os
+  textos acima estão em"). O jogo guarda o original e manda a tradução ao modelo. Uma abertura
+  que termina no meio da frase ("…você nota") continua incompleta em inglês ("…you notice").
+- A tela traduz **parágrafos inteiros**, para uma continuação que começa no meio de uma frase não
+  sair traduzida solta. As traduções ficam guardadas na aventura.
+- **Original (EN)**, na barra de controles, mostra o texto em inglês; passar o mouse sobre um
+  parágrafo traduzido também mostra o original.
+- **Editar:** o texto em inglês é o que o modelo vê. Há também um campo "Reescrever em
+  português", que é traduzido e substitui o inglês.
+- O painel de depuração mostra a sua entrada original e a tradução enviada.
+
+**Tradutores**
+
+| Tradutor | Como é | Onde configurar |
+|---|---|---|
+| Local (Argos) | Modelos OPUS-MT pt-BR rodando no CTranslate2, na CPU, sem internet depois de baixados (uns 140 MB). Rápido: menos de 1 s por turno. Tradução literal. | Modelos → Tradutores → **Baixar tradutores** |
+| Modelo de IA | Qualquer modelo do Ollama, da OpenAI, do Claude ou do 9router. Tradução mais natural, porém mais lenta (no Ollama local) ou paga. | Configurações → Tradução → "Modelo de IA", com backend e modelo |
+
+Os modelos do tradutor local são do OPUS-MT (Tiedemann e Thottingal, EAMT 2020), licença
+CC-BY 4.0, empacotados pelo Argos Translate. O jogo usa só o CTranslate2 e o sentencepiece,
+sem o pacote `argostranslate`, que traria o PyTorch junto.
+
+## Raw Baseline
+
+Liga na caixa **Raw baseline** (ou em Configurações). Com ele ligado:
+
+1. as gerações rodam **sem stop**, como em 2019: o modelo gera todos os tokens e o harness
+   corta depois no `>`;
+2. a saída bruta da **primeira tentativa** fica guardada no turno e aparece abaixo dele, em
+   cinza, e no painel de depuração;
+3. o resultado processado vem **da mesma amostra**. A comparação mostra só o efeito do
+   harness: o corte no `>`, a frase incompleta, as aspas e, quando houve nova tentativa, o
+   que teria saído sem ela.
+
+A saída bruta nunca entra no contexto. Uma segunda chamada com a mesma seed não serviria:
+nos testes, o Ollama devolveu textos diferentes para o mesmo prompt e a mesma seed. Por isso
+o baseline vem da própria geração.
+
+## Strict Player Agency (experimental)
+
+Em **Configurações → Geração**. Desligado por padrão, como no original.
+
+| Modo | O que faz |
+|---|---|
+| Desligado | Nada além do pós-processamento clássico. |
+| Cortar | Corta o resultado a partir da primeira frase em que o modelo decide ou fala pelo jogador. Se isso for logo a primeira frase, gera de novo. |
+| Gerar de novo | Rejeita o resultado e tenta outra seed. |
+
+A detecção é uma heurística: `You say "..."` com uma fala que o jogador não escreveu, e
+"you decide / choose / agree / refuse / promise / give up / abandon..." quando o verbo não
+veio da ação do jogador. Frases como "You hear footsteps behind you." passam. Ela erra
+nos dois sentidos e não garante que o modelo nunca decida pelo jogador; heurísticas
+agressivas também podem piorar a narrativa.
+
+## Como funciona
+
+```
+entrada do jogador
+  → ActionFormatter   "\n> You open the door.\n"
+  → ContextManager    contexto + memória + abertura + últimos 8 turnos + ação (≤ 900 tokens)
+                      (modo chat: as mesmas partes viram mensagens, com a instrução de sistema)
+  → backend           Ollama: POST /api/generate, raw: true  |  POST /v1/completions
+                      (modo chat: Ollama POST /api/chat | OpenAI, Claude, 9router)
+  → OutputProcessor   tira <think>, corta em ">", remove frase incompleta, trata aspas, remove ação inventada
+                      (+ Strict Player Agency, se ligado)
+  → validação         vazio? parecido demais com o anterior? frase repetida?  → nova tentativa (até 3, seed nova)
+  → tamanho mínimo    curta demais? continua o mesmo turno (se ligado)
+  → StoryEngine       só o resultado aceito entra na história
+  → StorageManager    saves/<id>.json
+```
+
+| Módulo | Arquivo |
+|---|---|
+| OllamaClient | `app/backends/ollama.py` (interface genérica em `app/backends/base.py`) |
+| Cliente `/v1/completions` | `app/backends/openai_compat.py` |
+| ActionFormatter | `app/action_formatter.py` |
+| ContextManager | `app/context_manager.py` |
+| OutputProcessor | `app/output_processor.py` e `app/text_utils.py` |
+| StoryEngine | `app/engine.py` e `app/story.py` |
+| StorageManager | `app/storage.py` |
+| ScenarioManager | `app/scenarios.py` |
+| Configuração e presets | `app/config.py` |
+| API HTTP | `app/server.py` |
+| Interface | `web/` |
+| Gerenciador do Ollama (inicia e encerra) | `app/ollama_manager.py` |
+| Aba Modelos (baixar, listar, remover) | `app/model_library.py` |
+| OpenAI, Claude e 9router | `app/backends/chat.py` |
+| Chaves de API | `app/providers.py` e `app/secret_store.py` |
+| Tradução PT↔EN | `app/translation/` |
+| Janela própria (pywebview) | `desktop.py` |
+| Empacotamento | `packaging/` e `build.bat` |
+
+### Preset Classic 2019
+
+| Parâmetro | Valor | Origem |
+|---|---|---|
+| temperature | 0.4 | `gpt2_generator.py` |
+| top_k / top_p | 40 / 0.9 | `gpt2_generator.py` |
+| num_predict | 60 | `gpt2_generator.py` |
+| repeat_penalty | 1.1764 | `sample.py` multiplicava por 0.85 os logits já vistos (1/0.85) |
+| repeat_last_n | 900 | o original penalizava todo o contexto |
+| num_ctx | 1024 | contexto do GPT-2 (o Modelfile do `aidungeon` define 900; o harness sempre manda 1024) |
+| stop | `>`, `<\|endoftext\|>` | o original gerava 60 tokens e cortava no `>` depois |
+| turnos na memória | 8 | versão do lançamento (21/11/2019); a partir de 02/12/2019 o original usava 20 |
+| abertura sai após | 2 turnos | `latest_result()` do original |
+| novas tentativas | 3 | não existia no original (use 0 para o comportamento original) |
+| formato do prompt | texto puro | `/api/generate` com `raw: true`, como o original |
+| tamanho mínimo | 0 (desligado) | não existia no original |
+
+A penalidade de repetição do Ollama não é idêntica à do original: para logits
+positivos dá o mesmo efeito, mas o original tinha um bug que favorecia tokens
+repetidos com logit negativo. Depois do top-k 40 isso quase nunca pesa.
+
+### Diferenças em relação ao código original
+
+Cada uma está marcada no código com um comentário `Diferença:`.
+
+| Original | Aqui | Por quê |
+|---|---|---|
+| Cortava antes da aspa de fechamento em `says "Hi."` e depois apagava a fala inteira | O corte inclui a aspa de fechamento | Bug que destruía diálogos |
+| Aspas ímpares: cortava a partir da última aspa | Se a fala termina em `.`, `!` ou `?`, fecha a aspa; senão corta | Preserva falas completas |
+| Trocava `."` por `".` no resultado | Não troca | Alterava o texto sem motivo |
+| `Say` não usava o marcador `>` (bug em `play.py`) | `> You say "..."` | Mesmo formato das ações |
+| `Inspect it` ficava sem "You" (testava a letra I) | `You inspect it.` | Testa a primeira palavra |
+| Conversão 1ª→2ª pessoa com regex sem escape | Troca por palavra, fora das aspas | Evitava barras invertidas no texto |
+| Similaridade > 0.9: desfazia o turno e pedia outra ação | Gera de novo até 3 vezes | Configurável; 0 = original |
+| Saída vazia: tentava de novo sem limite | Até 3 novas tentativas | Evita loop infinito |
+| Sem controle de tokens | Orçamento de 900 tokens, removendo pares antigos inteiros | O Ollama cortaria o prompt sem avisar |
+| Filtro de palavrões | Não existe | Fora do escopo |
+
+## Testes
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Os testes usam respostas simuladas do modelo (não precisam do Ollama). Cobrem conversão
+para segunda pessoa, falas entre aspas, montagem do contexto, limite de tokens, corte no
+`>`, frases incompletas, aspas, repetição, Retry, Undo, edição de turnos, memória,
+cenários, salvamento, exportação, falhas do Ollama, o cliente `/v1/completions`, presets,
+troca de modelo, Raw Baseline, Strict Player Agency, OpenAI/Claude/9router (com respostas
+simuladas), chaves criptografadas, a tradução, o modo chat (montagem das mensagens, `/api/chat`,
+painel Contexto), o tamanho mínimo e a remoção do `<think>`. Se o Node estiver instalado, um
+teste confere que a sugestão de preset do `web/app.js` é igual à do Python. Um teste usa o tradutor local de verdade se
+ele estiver baixado.
+
+## Variáveis de ambiente
+
+| Variável | Padrão |
+|---|---|
+| `AIDC_MODEL` | `aidungeon` (modelo padrão das novas aventuras) |
+| `AIDC_OLLAMA_URL` | `http://localhost:11434` |
+| `AIDC_COMPAT_URL` | `http://127.0.0.1:8080/v1` (llama.cpp; KoboldCpp usa 5001, LM Studio 1234) |
+| `AIDC_COMPAT_KEY` | sem chave |
+| `AIDC_COMPAT_EXTRAS` | `1` (envia top_k e repeat_penalty; use `0` para servidores que recusam campos extras) |
+| `AIDC_PORT` | `8000` (no app de desktop a porta é escolhida sozinha) |
+| `AIDC_SAVES_DIR` | `saves` (app instalado: `%APPDATA%\AI Dungeon Classic\saves`) |
+| `AIDC_OLLAMA_EXE` | caminho de um `ollama.exe` a usar quando o Ollama estiver fechado |
+| `AIDC_OLLAMA_PREFER` | `bundled` força o Ollama embutido (para testar numa máquina que já tem Ollama) |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NINEROUTER_API_KEY` | chaves usadas quando não há uma salva em Provedores |
+| `AIDC_DATA_DIR` | `%APPDATA%\AI Dungeon Classic` (chaves, tradutores, logs) |
+
+`start.bat --check` só verifica o Ollama; `start.bat --no-browser` não abre o navegador.
+
+## Limitações
+
+- O pós-processamento não garante que o modelo nunca decida pelo jogador. Ele corta o
+  que vem depois do `>` e a última linha com "you ask"/"you say", como o original; o
+  Strict Player Agency é só uma heurística.
+- A contagem de tokens é exata só para o GPT-2; para os outros modelos é uma estimativa
+  conservadora.
+- O pós-processamento foi feito para inglês e para o formato `> You ...` do AI Dungeon.
+- No modo chat a contagem de tokens não vê o template do modelo: as marcas `[system]`,
+  `[user]` e `[assistant]` fazem as vezes dele na estimativa.
+- As tentativas rejeitadas aparecem no painel de depuração, mas não são salvas.
+- Um turno editado guarda o prompt e a resposta bruta da geração original (para estudo);
+  só o texto processado é substituído.
+- Uma aventura apagada vai para a Lixeira do Windows. Se não der (fora do Windows, por
+  exemplo), ela vai para a pasta `saves\.apagadas`.
+- OpenAI, Claude e 9router foram testados com respostas simuladas; a conexão real depende da
+  sua chave (use **Testar** em Provedores).
+- O tradutor local é literal: às vezes troca palavras ("goblin" → "duende") ou erra
+  expressões. Nomes próprios podem ser traduzidos.
