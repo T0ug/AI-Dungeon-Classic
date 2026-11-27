@@ -92,6 +92,11 @@ def story_from_import(data) -> Story:
 # -- corpos das requisições ------------------------------------------------------
 
 
+# Tamanho máximo da instrução do narrador: a do Qwen 3.5 já passa de 2000
+# caracteres, e o assistente de aventura escreve instruções sob medida.
+SYSTEM_PROMPT_MAX = 8000
+
+
 class NewStoryIn(BaseModel):
     title: str = Field("", max_length=200)
     context: str = Field("", max_length=20000)
@@ -106,6 +111,11 @@ class NewStoryIn(BaseModel):
     translation_engine: Literal["argos", "llm"] = "argos"
     translation_backend: str = Field("ollama", max_length=40)
     translation_model: str = Field("", max_length=200)
+    # Opcionais, por cima do preset: a instrução do narrador (modo chat) e
+    # parâmetros da narração, escritos pelo jogador ou pelo assistente de aventura.
+    system_prompt: str | None = Field(None, max_length=SYSTEM_PROMPT_MAX)
+    inference: "InferenceIn | None" = None
+    generation: "GenerationIn | None" = None
 
 
 class ActIn(BaseModel):
@@ -148,7 +158,7 @@ class GenerationIn(BaseModel):
 class PromptIn(BaseModel):
     mode: Literal["raw", "chat"] | None = None
     language: Literal["en", "pt"] | None = None
-    system_prompt: str | None = Field(None, max_length=4000)
+    system_prompt: str | None = Field(None, max_length=SYSTEM_PROMPT_MAX)
 
 
 class TranslationIn(BaseModel):
@@ -167,6 +177,10 @@ class SettingsIn(BaseModel):
     generation: GenerationIn | None = None
     translation: TranslationIn | None = None
     prompt: PromptIn | None = None
+
+
+# NewStoryIn usa InferenceIn e GenerationIn, definidos depois dela.
+NewStoryIn.model_rebuild()
 
 
 class StoryPatchIn(BaseModel):
@@ -923,6 +937,13 @@ def create_app(
             sync.busy_story_id = story.id  # a trava agora tem aventura (ver exclusive)
             story.settings.translation = tsettings
             story.settings.prompt.language = body.narration_language
+            extra = SettingsIn(
+                inference=body.inference, generation=body.generation,
+                prompt=PromptIn(system_prompt=body.system_prompt) if body.system_prompt is not None else None,
+            )
+            if extra.inference or extra.generation or extra.prompt:
+                # Por cima do preset: o que o jogador (ou o assistente) escreveu no formulário.
+                story.settings = apply_settings(story.settings, extra)
             validate_narration_language(story.settings, backend_or_400(story.backend))
             if body.language == "pt" and tsettings.enabled:
                 story.sources = {k: v for k, v in texts.items() if v.strip()}
@@ -1059,25 +1080,59 @@ def create_app(
             return {"version": v, "unchanged": True}
         return tfeed.snapshot()
 
+    # Mudar configurações e textos de uma aventura passa sempre por estas duas
+    # funções: as rotas de Configurações e de Memória/Editar, e o assistente de
+    # aventura (docs/plano-assistente.md), aplicam do mesmo jeito. Quem chama já
+    # está com a trava de geração e grava a aventura depois.
+
+    def change_settings(story: Story, patch: SettingsIn) -> str | None:
+        """Aplica só o que veio em patch (modelo, backend, preset, parâmetros,
+        tradução, formato do prompt). Devolve um aviso da tradução, se houver."""
+        before = (story.backend, story.model)
+        if patch.backend is not None:
+            backend_or_400(patch.backend)
+            story.backend = patch.backend
+        if patch.model is not None:
+            story.model = patch.model.strip()
+        story.settings = apply_settings(story.settings, patch)
+        if (story.backend, story.model) != before:
+            # Outro modelo, outro tokenizer: a estimativa volta a ser conservadora.
+            story.settings.context.chars_per_token = 0.0
+        validate_narration_language(story.settings, backend_or_400(story.backend))
+        story.touch()
+        return refresh_display(story)
+
+    def edit_story_fields(story: Story, fields: dict[str, str], language: str = "en",
+                          canonical: bool = False) -> str | None:
+        """Título, contexto permanente, memória e abertura. language é o idioma em
+        que o texto veio; com a tradução ligada, português vira inglês (o original
+        fica em sources). canonical: o texto já é o original, sem tradução."""
+        fields = dict(fields)
+        for name in ("context", "memory", "opening"):
+            if name not in fields:
+                continue
+            if fields[name] == getattr(story, name) and not canonical:
+                # O formulário pode enviar um campo antigo sem alterá-lo após mudar o idioma.
+                continue
+            target_language = story.field_languages.get(name, "en")
+            if (not canonical and language == "pt" and story.settings.translation.enabled
+                    and target_language == "en" and fields[name].strip()):
+                story.sources[name] = fields[name]
+                fields[name] = tr(story.settings.translation, fields[name], "pt", "en")
+                story.field_languages[name] = "en"
+            else:
+                story.sources.pop(name, None)
+                story.field_languages[name] = language
+        warning = engine.update_story(story, **fields)
+        return _join(warning, refresh_display(story))
+
     @app.put("/api/stories/{story_id}/settings")
     def update_settings(story_id: str, body: SettingsIn):
         """Só os campos enviados mudam: cada aparelho manda o que o jogador alterou
         nele, e o resto fica como o outro aparelho deixou."""
         with exclusive(story_id):
             story = storage.load(story_id)
-            before = (story.backend, story.model)
-            if body.backend is not None:
-                backend_or_400(body.backend)
-                story.backend = body.backend
-            if body.model is not None:
-                story.model = body.model.strip()
-            story.settings = apply_settings(story.settings, body)
-            if (story.backend, story.model) != before:
-                # Outro modelo, outro tokenizer: a estimativa volta a ser conservadora.
-                story.settings.context.chars_per_token = 0.0
-            validate_narration_language(story.settings, backend_or_400(story.backend))
-            story.touch()
-            warning = refresh_display(story)
+            warning = change_settings(story, body)
             storage.save(story)
             return payload(story, error=warning)
 
@@ -1087,23 +1142,7 @@ def create_app(
         with exclusive(story_id):
             story = storage.load(story_id)
             fields = body.model_dump(exclude_none=True, exclude={"language", "canonical"})
-            for name in ("context", "memory", "opening"):
-                if name not in fields:
-                    continue
-                if fields[name] == getattr(story, name) and not body.canonical:
-                    # O formulário pode enviar um campo antigo sem alterá-lo após mudar o idioma.
-                    continue
-                target_language = story.field_languages.get(name, "en")
-                if (not body.canonical and body.language == "pt" and story.settings.translation.enabled
-                        and target_language == "en" and fields[name].strip()):
-                    story.sources[name] = fields[name]
-                    fields[name] = tr(story.settings.translation, fields[name], "pt", "en")
-                    story.field_languages[name] = "en"
-                else:
-                    story.sources.pop(name, None)
-                    story.field_languages[name] = body.language
-            warning = engine.update_story(story, **fields)
-            warning = _join(warning, refresh_display(story))
+            warning = edit_story_fields(story, fields, body.language, body.canonical)
             storage.save(story)
             return payload(story, error=warning)
 

@@ -2126,6 +2126,23 @@ function updateNewModelHint() {
   $("nm-hint").textContent = hint;
 }
 
+// Instrução do narrador (Nova aventura): a do preset escolhido, visível só com
+// preset de chat. Enviada só se o jogador a mudou: a instrução padrão de um
+// preset continua sendo localizada para o Português direto pelo servidor.
+function presetSystemPrompt(id) {
+  const preset = state.presets.find((p) => p.id === id);
+  return (preset && preset.settings && preset.settings.prompt && preset.settings.prompt.system_prompt) || "";
+}
+
+function syncNarratorPrompt() {
+  const form = $("new-form");
+  const chat = presetIsChat(form.elements.preset.value);
+  const changed = Boolean(form.elements.system_prompt_changed.value);
+  $("nm-system-label").hidden = !chat;
+  $("nm-system-actions").hidden = !chat || !changed;
+  if (!changed) form.elements.system_prompt.value = presetSystemPrompt(form.elements.preset.value);
+}
+
 function onNewBackendChange() {
   const form = $("new-form");
   const backend = form.elements.backend.value;
@@ -2139,6 +2156,7 @@ function onNewBackendChange() {
   form.elements.preset.value = suggestPreset(form.elements.model.value, backend);
   updateNewModelHint();
   updateTranslationHint();
+  syncNarratorPrompt();
 }
 
 function updateTranslationHint() {
@@ -2204,6 +2222,8 @@ function newStoryBody(raw) {
     translation_engine: mode === "llm" ? "llm" : "argos",
     translation_backend: raw.translation_backend || "ollama",
     translation_model: (raw.translation_model || "").trim(),
+    // só quando o jogador mudou a do preset (ver syncNarratorPrompt)
+    ...(raw.system_prompt_changed ? { system_prompt: raw.system_prompt || "" } : {}),
   };
 }
 
@@ -3713,12 +3733,24 @@ function bind() {
   bindPicker("nm-model", (value) => {
     newForm.elements.preset.value = suggestPreset(value, newForm.elements.backend.value);
     updateTranslationHint();
+    syncNarratorPrompt();
   });
   bindPicker("nm-tr-model");
   bindPicker("st-model");
   bindPicker("st-tr-model");
   $("st-language-mode").addEventListener("change", updateSettingsLanguage);
-  newForm.elements.preset.addEventListener("change", updateTranslationHint);
+  newForm.elements.preset.addEventListener("change", () => {
+    updateTranslationHint();
+    syncNarratorPrompt();
+  });
+  newForm.elements.system_prompt.addEventListener("input", () => {
+    newForm.elements.system_prompt_changed.value = "1";
+    $("nm-system-actions").hidden = false;
+  });
+  $("nm-system-reset").addEventListener("click", () => {
+    newForm.elements.system_prompt_changed.value = "";
+    syncNarratorPrompt();
+  });
   newForm.querySelectorAll('input[name="language"]').forEach((radio) => radio.addEventListener("change", updateTranslationHint));
 
   document.querySelectorAll("dialog [data-close]").forEach((b) =>

@@ -39,7 +39,7 @@ Dois usos:
 
 | Etapa | Situação |
 |---|---|
-| 0. Preparação (instrução do narrador no formulário, aplicar campos reaproveitável) | A fazer |
+| 0. Preparação (instrução do narrador no formulário, aplicar campos reaproveitável) | **Concluída** |
 | 1. Núcleo no servidor (prompts, protocolo, validação, conversa salva, rotas) | A fazer |
 | 2. Criação com IA (Nova aventura → Com IA) | A fazer |
 | 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | A fazer |
@@ -47,7 +47,8 @@ Dois usos:
 | 5. Revisão e verificação (navegador e celular) | A fazer |
 | 6. README, versão 0.8.0 e instalador | A fazer |
 
-Ponto de partida: release 0.7.1 (`main`), 476 testes.
+Ponto de partida: release 0.7.1 (`main`), 476 testes. Trabalho no branch **`assistente`**.
+Suíte no fim da etapa 0: **484 passed**.
 
 ## Regras do projeto
 
@@ -218,7 +219,29 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
 - Depuração do assistente (dentro do painel): mensagens enviadas ao modelo, resposta
   bruta, propostas rejeitadas e os erros de validação.
 
-## Etapa 0: preparação (a fazer)
+## Etapa 0: preparação (concluída)
+
+### O que foi feito (27/11/2026)
+
+- `NewStoryIn` aceita `system_prompt` (até `SYSTEM_PROMPT_MAX` = 8000) e `inference` e
+  `generation` opcionais (os mesmos modelos de Configurações), aplicados por cima do
+  preset com `apply_settings` antes da abertura; valores inválidos recusam a criação sem
+  gravar nada.
+- `change_settings(story, patch)` e `edit_story_fields(story, fields, language, canonical)`
+  dentro de `create_app`: `PUT /settings` e `PATCH /api/stories/{id}` agora só chamam
+  essas funções, que o assistente vai usar na etapa 1. Comportamento das rotas igual.
+- Formulário Nova aventura: campo **Instrução do narrador** (`#nm-system-label`), visível
+  só com preset de chat, preenchido com a instrução do preset (`syncNarratorPrompt`,
+  `presetSystemPrompt`). Só vai para o servidor se o jogador editar
+  (`system_prompt_changed`); "Voltar à instrução do preset" desfaz. Assim a instrução
+  padrão continua localizada para o Português direto pelo servidor.
+- `system_prompt` até 8000 caracteres também em Configurações (`PromptIn` e o
+  `maxlength` do formulário).
+- Testes: `tests/test_assistant_prep.py` (8); o limite antigo em `test_chat_mode.py`
+  passou para 8001. Conferido no navegador: GPT-2 esconde o campo, Qwen 3.5 mostra a
+  instrução do preset, a edição sobrevive à troca de preset e chega ao narrador.
+
+### O plano original da etapa 0
 
 - **Instrução do narrador no formulário Nova aventura** (`system_prompt` em `NewStoryIn`,
   campo visível com narrador de chat, preenchido pelo preset escolhido). Útil já no modo

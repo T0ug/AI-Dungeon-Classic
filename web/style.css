@@ -349,6 +349,9 @@ dialog label.check { flex-direction: row; align-items: flex-start; gap: 0.5rem; 
 dialog label.check input { margin-top: 0.15rem; }
 .scenario-grid input { font-family: var(--mono); font-size: 0.85rem; }
 .scenario-hint { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin: -0.2rem 0 1rem; }
+/* Instrução do narrador na Nova aventura: texto de instrução, como em Configurações. */
+#nm-system-label textarea { font-family: var(--mono); font-size: 0.8rem; line-height: 1.45; }
+.nm-system-actions { margin: -0.4rem 0 0.6rem; }
 
 /* edição */
 #btn-edit[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-dim); background: rgba(219, 168, 74, 0.08); }

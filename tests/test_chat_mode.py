@@ -413,7 +413,7 @@ def test_server_accepts_prompt_and_min_words_settings(chat_app):
 
     url = f"/api/stories/{story['id']}/settings"
     assert client.put(url, json={"prompt": {"mode": "json"}}).status_code == 422
-    assert client.put(url, json={"prompt": {"system_prompt": "x" * 4001}}).status_code == 422
+    assert client.put(url, json={"prompt": {"system_prompt": "x" * 8001}}).status_code == 422  # limite: 8000
     assert client.put(url, json={"generation": {"min_words": -1}}).status_code == 422
     assert client.put(url, json={"generation": {"max_extensions": 11}}).status_code == 422
 
