@@ -32,6 +32,12 @@ class InferenceSettings:
     num_predict: int = 60
     stop: list[str] = field(default_factory=lambda: [">", "<|endoftext|>"])
     keep_alive: str = "30m"
+    # Raciocínio antes de narrar (modo chat no Ollama, modelos com "thinking").
+    # O raciocínio aparece no painel Raciocínio e nunca entra no contexto.
+    # think_budget limita os tokens de raciocínio; passando dele, a geração é
+    # refeita sem raciocínio para não ficar sem narração.
+    think: bool = False
+    think_budget: int = 1024
 
     @classmethod
     def from_dict(cls, data):
@@ -50,6 +56,16 @@ class ContextSettings:
     # "gpt2" = contagem exata para o GPT-2; "approx" = estimativa conservadora
     # (3 caracteres por token) para modelos sem tokenizer local.
     tokenizer: str = "gpt2"
+    # Corte em blocos: quando turnos antigos saem do prompt (janela de turnos ou
+    # orçamento), o começo da janela anda de trim_turns em trim_turns turnos.
+    # Assim o início do prompt fica igual por vários turnos e o backend reaproveita
+    # o que já processou (cache de prefixo do Ollama). 1 = um turno por vez, como
+    # no original.
+    trim_turns: int = 1
+    # Estimativa calibrada (só no "approx"): caracteres por token medidos a partir
+    # da contagem real que o backend devolve, já com margem de segurança.
+    # 0 = ainda não calibrada (usa 3). Atualizada sozinha a cada geração.
+    chars_per_token: float = 0.0
 
     @classmethod
     def from_dict(cls, data):
@@ -224,6 +240,10 @@ class StorySettings:
             translation=TranslationSettings.from_dict(data.get("translation")),
             prompt=PromptSettings.from_dict(data.get("prompt")),
         )
+        # Saves anteriores à 0.6.3 não têm trim_turns: recebem o corte em blocos
+        # do seu preset (o Classic 2019 continua cortando um turno por vez).
+        if "trim_turns" not in (data.get("context") or {}) and settings.preset in PRESETS:
+            settings.context.trim_turns = PRESETS[settings.preset]["context"]["trim_turns"]
         # Saves da 0.6.1 não tinham prompt.language. Atualiza apenas o limite e
         # a instrução padrão antigos; configurações personalizadas são mantidas.
         if settings.preset == "qwen35_narrative" and "language" not in (data.get("prompt") or {}):
@@ -252,7 +272,8 @@ def _modern_base() -> StorySettings:
             num_predict=80,
             stop=[">", "<|endoftext|>", "<|im_end|>"],
         ),
-        context=ContextSettings(max_prompt_tokens=3500, memory_turns=16, keep_opening_turns=-1, tokenizer="approx"),
+        context=ContextSettings(max_prompt_tokens=3500, memory_turns=16, keep_opening_turns=-1, tokenizer="approx",
+                                trim_turns=4),
         # 80 tokens às vezes param numa frase curta: continua até umas 25 palavras.
         generation=GenerationSettings(min_words=25),
     )
@@ -306,7 +327,8 @@ def _wayfarer() -> StorySettings:
             # Sem ">": ver _api_chat (o corte no ">" fica com process_output).
             stop=["<|im_end|>", "<|endoftext|>"],
         ),
-        context=ContextSettings(max_prompt_tokens=7000, memory_turns=30, keep_opening_turns=-1, tokenizer="approx"),
+        context=ContextSettings(max_prompt_tokens=7000, memory_turns=30, keep_opening_turns=-1, tokenizer="approx",
+                                trim_turns=8),
         generation=GenerationSettings(),
         prompt=PromptSettings(mode="chat"),
     )
@@ -331,7 +353,8 @@ def _local_chat() -> StorySettings:
             num_predict=250,
             stop=["<|im_end|>", "<|eot_id|>", "<end_of_turn>"],
         ),
-        context=ContextSettings(max_prompt_tokens=7000, memory_turns=30, keep_opening_turns=-1, tokenizer="approx"),
+        context=ContextSettings(max_prompt_tokens=7000, memory_turns=30, keep_opening_turns=-1, tokenizer="approx",
+                                trim_turns=8),
         generation=GenerationSettings(min_words=0),
         prompt=PromptSettings(mode="chat"),
     )
@@ -358,7 +381,7 @@ def _qwen35_narrative() -> StorySettings:
         ),
         context=ContextSettings(
             max_prompt_tokens=15000, memory_turns=100,
-            keep_opening_turns=-1, tokenizer="approx",
+            keep_opening_turns=-1, tokenizer="approx", trim_turns=10,
         ),
         generation=GenerationSettings(
             max_retries=2, player_agency="retry", min_words=0, max_extensions=0,

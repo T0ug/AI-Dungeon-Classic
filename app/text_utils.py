@@ -154,11 +154,12 @@ def fix_unclosed_quotes(text: str) -> str:
 def cut_trailing_action(text: str) -> str:
     """Remove a última linha se ela parece uma ação do jogador.
 
-    Igual ao original: só age quando há mais de uma linha e a última contém
-    "you ask" ou "you say".
+    Como o original: só age quando há mais de uma linha e a última contém
+    "you ask" ou "you say". Diferença: o texto entre aspas (fala de outro
+    personagem, como "Why do you ask?") não conta.
     """
     lines = text.split("\n")
-    last_line = lines[-1]
+    last_line = re.sub(r'"[^"]*"?', '""', lines[-1])
     if len(lines) > 1 and re.search(r"\b[Yy]ou (ask|say)\b", last_line):
         return "\n".join(lines[:-1])
     return text

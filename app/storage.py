@@ -79,6 +79,13 @@ class StorageManager:
             raise
         return path
 
+    def exists(self, story_id: str) -> bool:
+        """A aventura existe? Não abre o arquivo (seguro fora da trava de geração)."""
+        try:
+            return self._path(story_id).exists()
+        except StoryNotFound:
+            return False
+
     def load(self, story_id: str) -> Story:
         path = self._path(story_id)
         if not path.exists():

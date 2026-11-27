@@ -46,7 +46,18 @@ from .scenarios import compose, list_scenarios
 from .storage import StorageManager, StoryNotFound
 from .story import Story, new_id
 from .tokenizer import get_tokenizer
-from .translation import ArgosLibrary, TranslationError, TranslationService, build_display, fill_translations
+from .translation import (
+    ArgosLibrary,
+    TranslationError,
+    TranslationService,
+    build_display,
+    fill_translations,
+    passage_key,
+)
+from .translation.display import key as display_unit_key
+from .translation.display import pending_units, translate_unit, wanted_keys
+from .translation.service import narration_only
+from .translation.display import js_trim
 
 _TURN_MODES = {"do", "say", "story", "continue", "start"}
 WEB_DIR = PROJECT_ROOT / "web"
@@ -110,6 +121,8 @@ class InferenceIn(BaseModel):
     num_predict: int | None = Field(None, ge=1, le=8192)
     stop: list[str] | None = Field(None, max_length=16)
     keep_alive: str | None = Field(None, max_length=20)
+    think: bool | None = None
+    think_budget: int | None = Field(None, ge=16, le=32768)
 
 
 class ContextIn(BaseModel):
@@ -117,6 +130,7 @@ class ContextIn(BaseModel):
     memory_turns: int | None = Field(None, ge=0, le=500)
     keep_opening_turns: int | None = Field(None, ge=-1, le=500)
     tokenizer: Literal["gpt2", "approx"] | None = None
+    trim_turns: int | None = Field(None, ge=1, le=100)
 
 
 class GenerationIn(BaseModel):
@@ -170,6 +184,12 @@ class TurnEditIn(BaseModel):
     action_language: Literal["en", "pt"] | None = None
     result_language: Literal["en", "pt"] | None = None
     discard_after: bool = False
+    # Versão (Tentar de novo) que o formulário mostrava; outra ativa = edição recusada.
+    version: int | None = Field(None, ge=0)
+
+
+class VersionIn(BaseModel):
+    index: int = Field(ge=0, le=100_000)
 
 
 class TranslateIn(BaseModel):
@@ -177,6 +197,112 @@ class TranslateIn(BaseModel):
     src: Literal["en", "pt"]
     tgt: Literal["en", "pt"]
     story_id: str | None = None  # usa o tradutor da aventura; sem ela, o local
+
+
+class PassageTranslateIn(BaseModel):
+    """Traduzir um trecho da tela (clique), com o tradutor escolhido no balão."""
+    text: str = Field(min_length=1, max_length=20000)
+    tgt: Literal["pt", "en"] = "pt"
+    engine: Literal["argos", "llm"] = "argos"
+    backend: str = Field("ollama", max_length=40)
+    model: str = Field("", max_length=200)
+
+
+PASSAGE_TRANSLATIONS_MAX = 2000
+
+
+class LiveFeed:
+    """Raciocínio e narração da geração em andamento, para o painel Raciocínio.
+
+    O motor manda os pedaços (StoryEngine.stream_listener); a página consulta
+    GET /api/live enquanto espera. Nada disso entra na história nem no contexto.
+    """
+
+    MAX_CHARS = 200_000
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.version = 0
+        self.story_id: str | None = None
+        self.active = False
+        self.think = False
+        self.attempts: list[dict[str, str]] = []
+        # Ação da geração em andamento, para a página mostrá-la na história.
+        self.action: dict | None = None
+
+    def begin(self, story_id: str, think: bool) -> None:
+        with self._lock:
+            self.version += 1
+            self.story_id, self.active, self.think, self.attempts = story_id, True, think, []
+            self.action = None
+
+    def end(self) -> None:
+        with self._lock:
+            self.version += 1
+            self.active = False
+
+    def event(self, event: dict) -> None:
+        with self._lock:
+            kind = event.get("type")
+            if kind == "action":
+                self.action = {"mode": event.get("mode", ""), "text": event.get("text", ""),
+                               "replace": bool(event.get("replace"))}
+                self.version += 1
+                return
+            if kind == "attempt" or not self.attempts:
+                self.attempts.append({"label": event.get("label", "tentativa 1"), "thinking": "", "content": "",
+                                      "note": ""})
+                if kind == "attempt":
+                    self.version += 1
+                    return
+            current = self.attempts[-1]
+            if kind in ("thinking", "content") and len(current[kind]) < self.MAX_CHARS:
+                current[kind] += event.get("text", "")
+            elif kind == "note":
+                current["note"] = event.get("text", "")
+            self.version += 1
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {"version": self.version, "story_id": self.story_id, "active": self.active,
+                    "think": self.think, "action": dict(self.action) if self.action else None,
+                    "attempts": [dict(a) for a in self.attempts]}
+
+
+class TranslationFeed:
+    """Tradução em andamento (bloco da história ou trecho clicado), para a página
+    mostrar o português sendo escrito enquanto o modelo traduz."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.version = 0
+        self._next = 0
+        # Uma entrada por tradução em andamento: o bloco da história e um trecho
+        # clicado podem correr juntos sem misturar o texto um do outro.
+        self.streams: dict[int, dict] = {}
+
+    def begin(self, story_id: str, key: str) -> int:
+        with self._lock:
+            self._next += 1
+            self.version += 1
+            self.streams[self._next] = {"story_id": story_id, "key": key, "text": ""}
+            return self._next
+
+    def add(self, token: int, piece: str) -> None:
+        with self._lock:
+            stream = self.streams.get(token)
+            if stream is not None and len(stream["text"]) < 200_000:
+                stream["text"] += piece
+                self.version += 1
+
+    def end(self, token: int) -> None:
+        with self._lock:
+            if self.streams.pop(token, None) is not None:
+                self.version += 1
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {"version": self.version, "streams": [dict(s) for s in self.streams.values()]}
 
 
 class ProviderIn(BaseModel):
@@ -226,6 +352,8 @@ def apply_settings(settings: StorySettings, patch: SettingsIn) -> StorySettings:
             setattr(target, key, value)
     if settings.inference.num_predict >= settings.inference.num_ctx:
         raise ValueError("num_predict precisa ser menor que num_ctx.")
+    if settings.inference.think and settings.inference.num_predict + settings.inference.think_budget >= settings.inference.num_ctx:
+        raise ValueError("num_predict + limite do raciocínio precisa ser menor que num_ctx.")
     validate_narration_language(settings)
     return settings
 
@@ -321,36 +449,97 @@ def create_app(
         """Uma operação por vez: impede gerações simultâneas no mesmo histórico."""
         if not lock.acquire(blocking=False):
             raise HTTPException(409, "Já existe uma geração em andamento. Aguarde.")
+        # Um Parar antigo não vale para esta operação; um Parar que chegar a partir
+        # daqui (ainda traduzindo a entrada, antes da geração) vale.
+        engine.cancel_requested.clear()
         try:
             yield
         finally:
             lock.release()
 
+    live = LiveFeed()
+    app.state.live = live
+    tfeed = TranslationFeed()
+    engine.stream_listener = live.event
+
     def run_generation(story: Story, operation):
         """Roda a geração; se o Ollama sumiu (por exemplo, o outro programa que o
-        mantinha aberto foi fechado), inicia um e tenta de novo uma vez."""
+        mantinha aberto foi fechado), inicia um e tenta de novo uma vez.
+        O raciocínio e a narração em andamento vão para o painel (GET /api/live)."""
+        live.begin(story.id, story.settings.inference.think)
         try:
-            return operation()
-        except BackendUnavailable:
-            if ollama_manager is None or story.backend != "ollama":
-                raise
-            if ollama_manager.ensure_running() not in ("external", "system", "bundled"):
-                raise
-            return operation()
+            try:
+                return operation()
+            except BackendUnavailable:
+                if ollama_manager is None or story.backend != "ollama":
+                    raise
+                if ollama_manager.ensure_running() not in ("external", "system", "bundled"):
+                    raise
+                live.begin(story.id, story.settings.inference.think)  # a tentativa que falhou sai do painel
+                return operation()
+        finally:
+            live.end()
+
+    @app.post("/api/stop")
+    def stop_generation():
+        """Botão Parar: interrompe a geração em andamento. Fora da trava de geração
+        (que está com a própria geração). No raciocínio nada é salvo; no meio da
+        narração, o trecho já escrito vira o resultado do turno."""
+        running = lock.locked() or live.active
+        if running:
+            engine.cancel_requested.set()
+            # fecha a conexão da geração na hora (mesmo lendo o prompt ou na fila)
+            for client in backends.values():
+                if hasattr(client, "abort_generation"):
+                    client.abort_generation()
+        return {"stopping": running}
+
+    @app.get("/api/live")
+    def live_view(v: int = -1):
+        """Geração em andamento (painel Raciocínio). Com v igual à versão atual,
+        responde só {"version", "unchanged": true}, para a consulta frequente sair barata."""
+        if v == live.version:
+            return {"version": v, "unchanged": True}
+        return live.snapshot()
 
     # -- tradução --------------------------------------------------------------
 
-    def tr(settings: TranslationSettings, text: str, src: str, tgt: str) -> str:
-        return translation.translate(text, src, tgt, settings)
+    def tr(settings: TranslationSettings, text: str, src: str, tgt: str, on_stream=None) -> str:
+        if on_stream is None:
+            return translation.translate(text, src, tgt, settings)
+        return translation.translate(text, src, tgt, settings, on_stream=on_stream)
+
+    ARGOS_FOR_ACTS = ("O TranslateGemma traduz só a narração. Para traduzir as ações na tela, baixe o "
+                      "Argos em Modelos → Tradutores.")
+
+    def act_settings(settings: TranslationSettings) -> TranslationSettings | None:
+        """Quem traduz as ações do jogador na tela. Com o TranslateGemma (só
+        narração), o Argos; sem o Argos baixado, ninguém (None): as ações ficam
+        no original, nunca vão para o modelo de narração."""
+        if not narration_only(settings):
+            return settings
+        if translation.library.status()["installed"]:
+            return TranslationSettings(enabled=True, engine="argos")
+        return None
 
     def refresh_display(story: Story) -> str | None:
-        """Traduz o que falta para exibir. Falha vira aviso: a jogada já valeu."""
-        if not story.settings.translation.enabled:
+        """Traduz o que falta para exibir. Falha vira aviso: a jogada já valeu.
+
+        Com o TranslateGemma (lento, na CPU), a narração não é traduzida aqui: a
+        resposta da jogada volta já, e a página pede a tradução em seguida, que
+        aparece em tempo real (POST /translate + GET /api/translate-live)."""
+        settings = story.settings.translation
+        if not settings.enabled:
             return None
         try:
-            fill_translations(story, lambda text: tr(story.settings.translation, text, "en", "pt"))
+            acts = act_settings(settings)
+            fill_translations(story, lambda text: tr(settings, text, "en", "pt"),
+                              translate_act=(lambda text: tr(acts, text, "en", "pt")) if acts else None,
+                              narration=not narration_only(settings), acts=acts is not None)
         except Exception as exc:  # noqa: BLE001 - nunca perder uma jogada por causa da tradução
             return f"Tradução: {getattr(exc, 'user_message', None) or exc}"
+        if acts is None and pending_units(story, narration=False):
+            return ARGOS_FOR_ACTS
         return None
 
     def payload(story: Story, report: GenerationReport | None = None, error: str | None = None):
@@ -572,25 +761,88 @@ def create_app(
             where = storage.delete(story_id)
             return {"deleted": story_id, "where": where, "stories": storage.list()}
 
+    translating = threading.Lock()  # uma tradução da história por vez
+
     @app.post("/api/stories/{story_id}/translate")
     def translate_story(story_id: str):
-        """Traduz os blocos que ainda não têm tradução (ao ligar a tradução, por exemplo)."""
-        with exclusive():
-            story = storage.load(story_id)
-            warning = refresh_display(story)
-            storage.save(story)
-            return payload(story, error=warning)
+        """Traduz os blocos que ainda não têm tradução, mostrando cada um em tempo
+        real (GET /api/translate-live).
+
+        Roda fora da trava de geração: o jogador pode mandar a próxima ação enquanto
+        a narração anterior é traduzida. Só a leitura e a gravação esperam a trava,
+        e a gravação junta as traduções na versão mais recente da aventura."""
+        if not storage.exists(story_id):
+            raise StoryNotFound(f"Aventura não encontrada: {story_id}")
+        if not translating.acquire(blocking=False):
+            raise HTTPException(409, "Já há uma tradução em andamento.")
+        warning = None
+        try:
+            if not lock.acquire(timeout=900):
+                raise HTTPException(409, "A geração em andamento não terminou.")
+            try:
+                snapshot = storage.load(story_id)
+            finally:
+                lock.release()
+            settings = snapshot.settings.translation
+            done: dict[str, str] = {}
+            if settings.enabled:
+                acts = act_settings(settings)
+                # O mais novo primeiro (é o que o jogador está esperando) e no máximo
+                # um bloco lento por pedido: cada um é gravado assim que termina, e a
+                # página pede o próximo. Ações pelo Argos são rápidas e vão todas.
+                for unit in reversed(pending_units(snapshot, acts=acts is not None)):
+                    k = display_unit_key(unit["en"])
+                    unit_settings = acts if unit["kind"] == "act" else settings
+                    token = tfeed.begin(story_id, k)
+                    try:
+                        done[k] = translate_unit(unit, lambda text, s=unit_settings, t=token: tr(
+                            s, text, "en", "pt", on_stream=lambda piece: tfeed.add(t, piece)))
+                    except Exception as exc:  # noqa: BLE001 - o que já foi traduzido é gravado
+                        warning = f"Tradução: {getattr(exc, 'user_message', None) or exc}"
+                        break
+                    finally:
+                        tfeed.end(token)
+                    if unit_settings.engine == "llm":
+                        break  # um bloco lento por pedido
+                if acts is None and pending_units(snapshot, narration=False):
+                    warning = warning or ARGOS_FOR_ACTS
+            if not lock.acquire(timeout=900):
+                raise HTTPException(409, "A geração em andamento não terminou; a tradução não foi guardada.")
+            try:
+                story = storage.load(story_id)
+                wanted = wanted_keys(story)
+                story.translations.update({k: v for k, v in done.items() if k in wanted})
+                if story.settings.translation.enabled:
+                    # o que ainda faltar (ações novas pelo Argos; nada lento aqui)
+                    warning = warning or refresh_display(story)
+                storage.save(story)
+                return payload(story, error=warning)
+            finally:
+                lock.release()
+        finally:
+            translating.release()
+
+    @app.get("/api/translate-live")
+    def translate_live(v: int = -1):
+        """Tradução em andamento (texto parcial), para a página mostrá-la sendo escrita."""
+        if v == tfeed.version:
+            return {"version": v, "unchanged": True}
+        return tfeed.snapshot()
 
     @app.put("/api/stories/{story_id}/settings")
     def update_settings(story_id: str, body: SettingsIn):
         with exclusive():
             story = storage.load(story_id)
+            before = (story.backend, story.model)
             if body.backend is not None:
                 backend_or_400(body.backend)
                 story.backend = body.backend
             if body.model is not None:
                 story.model = body.model.strip()
             story.settings = apply_settings(story.settings, body)
+            if (story.backend, story.model) != before:
+                # Outro modelo, outro tokenizer: a estimativa volta a ser conservadora.
+                story.settings.context.chars_per_token = 0.0
             validate_narration_language(story.settings, backend_or_400(story.backend))
             story.touch()
             warning = refresh_display(story)
@@ -623,6 +875,16 @@ def create_app(
             storage.save(story)
             return payload(story, error=warning)
 
+    @app.put("/api/stories/{story_id}/turns/{turn_id}/version")
+    def select_version(story_id: str, turn_id: str, body: VersionIn):
+        """Escolhe qual resposta guardada (Tentar de novo) vale para o turno."""
+        with exclusive():
+            story = storage.load(story_id)
+            engine.select_version(story, turn_id, body.index)
+            warning = refresh_display(story)
+            storage.save(story)
+            return payload(story, error=warning)
+
     @app.put("/api/stories/{story_id}/turns/{turn_id}")
     def edit_turn(story_id: str, turn_id: str, body: TurnEditIn):
         with exclusive():
@@ -631,6 +893,8 @@ def create_app(
                 previous = story.turns[story.find_turn(turn_id)]
             except KeyError:
                 raise TurnNotFound(f"Turno não encontrado: {turn_id}") from None
+            if body.version is not None and body.version != previous.active_version:
+                raise HTTPException(409, "A resposta deste turno foi trocada por outra versão. Abra a edição de novo.")
             action, result = body.action, body.result
             action_language = body.action_language or previous.action_language
             result_language = body.result_language or previous.result_language
@@ -697,6 +961,55 @@ def create_app(
     def translate_text(body: TranslateIn):
         settings = storage.load(body.story_id).settings.translation if body.story_id else TranslationSettings()
         return {"text": tr(settings, body.text, body.src, body.tgt)}
+
+    @app.post("/api/stories/{story_id}/passages/translate")
+    def translate_passage(story_id: str, body: PassageTranslateIn):
+        """Traduz um trecho clicado na tela e guarda a tradução na aventura.
+
+        Vale também para aventuras em inglês direto: a tradução é só para ler,
+        nunca entra no prompt. A tradução roda fora do bloqueio de geração; só a
+        gravação espera a geração em andamento terminar.
+        """
+        # 404 antes de gastar tempo traduzindo, sem abrir o arquivo: no Windows uma
+        # leitura fora da trava pode fazer o os.replace de uma geração terminando falhar.
+        if not storage.exists(story_id):
+            raise StoryNotFound(f"Aventura não encontrada: {story_id}")
+        settings = TranslationSettings(enabled=True, engine=body.engine, backend=body.backend, model=body.model)
+        problem = translation.problem(settings)
+        if problem:
+            raise TranslationError(problem)
+        src = "en" if body.tgt == "pt" else "pt"
+        text = js_trim(body.text)  # mesmo corte da página, para a chave bater
+        is_action = text.startswith(">")
+        if is_action and narration_only(settings):
+            # ação do jogador: o TranslateGemma traduz só a narração
+            if not translation.library.status()["installed"]:
+                raise TranslationError(ARGOS_FOR_ACTS)
+            settings = TranslationSettings(enabled=True, engine="argos")
+        token = tfeed.begin(story_id, passage_key(text))
+        stream = lambda piece: tfeed.add(token, piece)  # noqa: E731
+        try:
+            if is_action:
+                out = "> " + tr(settings, text[1:].strip(), src, body.tgt, on_stream=stream).strip()
+            else:
+                out = tr(settings, text, src, body.tgt, on_stream=stream).strip()
+        finally:
+            tfeed.end(token)
+        label = "Argos (local)" if settings.engine == "argos" else f"{backends[settings.backend].label if settings.backend in backends else settings.backend} · {settings.model}"
+        entry = {"text": out, "translator": label, "tgt": body.tgt}
+        k = passage_key(text)
+        if not lock.acquire(timeout=900):
+            raise HTTPException(409, "A geração em andamento não terminou; a tradução não foi guardada.")
+        try:
+            story = storage.load(story_id)
+            story.passage_translations.pop(k, None)
+            story.passage_translations[k] = entry
+            while len(story.passage_translations) > PASSAGE_TRANSLATIONS_MAX:
+                story.passage_translations.pop(next(iter(story.passage_translations)))
+            storage.save(story)
+        finally:
+            lock.release()
+        return {"key": k, **entry}
 
     @app.get("/api/translators")
     def translators():

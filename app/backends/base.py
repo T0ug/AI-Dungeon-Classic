@@ -35,6 +35,12 @@ class BackendTimeout(BackendError):
     kind = "backend_timeout"
 
 
+class StreamAborted(BackendError):
+    """A geração foi interrompida pelo botão Parar (a conexão foi fechada)."""
+
+    kind = "aborted"
+
+
 @dataclass
 class GenerationResult:
     text: str
@@ -43,6 +49,8 @@ class GenerationResult:
     duration_s: float = 0.0  # tempo total da requisição
     eval_duration_s: float | None = None  # só a geração dos tokens
     done_reason: str | None = None
+    # Raciocínio do modelo (think), só para exibir: nunca entra no contexto.
+    reasoning: str = ""
 
     @property
     def tokens_per_second(self) -> float | None:

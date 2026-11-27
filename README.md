@@ -9,7 +9,7 @@ Não é um chatbot. No preset Classic 2019, o modelo recebe uma narrativa incomp
 continua (`/api/generate` com `raw: true`, sem system prompt, sem template de chat). Para
 modelos de chat atuais há um **modo chat** opcional (veja "Formato do prompt").
 
-> **Versão 0.6.2**: núcleo narrativo, testes, interface com
+> **Versão 0.6.3**: núcleo narrativo, testes, interface com
 > Do/Say/Story/Continuar/Tentar de novo/Desfazer/Editar, memória, cenários prontos,
 > carregar e exportar aventuras, painel de depuração, salvamento automático, outros
 > modelos (Ollama, servidores `/v1/completions`, OpenAI, Claude e 9router), Raw Baseline,
@@ -17,7 +17,10 @@ modelos de chat atuais há um **modo chat** opcional (veja "Formato do prompt").
 > para modelos de chat, **tamanho mínimo da resposta** e remoção do raciocínio `<think>`.
 > O preset **Qwen 3.5 — Narrativa (16k)** gera com instrução de narrador, contexto de
 > 16.384 tokens e até 100 turnos dentro do orçamento. A 0.6.2 reduz sua saída para
-> **até 150 tokens** e acrescenta **Português direto**, sem passar por um tradutor.
+> **até 150 tokens** e acrescenta **Português direto**, sem passar por um tradutor. A 0.6.3
+> corta os turnos antigos **em blocos** (o Ollama reaproveita o cache do prompt), **calibra a
+> estimativa de tokens** pela contagem real do modelo e permite **clicar num trecho para
+> traduzi-lo**, como o "Traduzir" do Chrome.
 
 Há três jeitos de rodar:
 
@@ -47,13 +50,20 @@ Dê dois cliques em `setup.bat`. Ele:
 
 Dê dois cliques em `start.bat`. O jogo abre em <http://127.0.0.1:8000> (só nesta máquina).
 
+A tela tem três colunas até embaixo: o painel esquerdo, a história com a caixa de ação no meio
+e o painel direito. Os painéis ficam sempre visíveis; os botões do topo só trocam o que cada um
+mostra. **Esquerda:** Raciocínio (padrão), Nova aventura e Carregar. **Direita:** Contexto
+(padrão), Depuração, Memória, Modelos e a edição de um trecho. Nada abre por cima da história:
+ao concluir ou cancelar um formulário, o painel volta ao padrão. Em janelas com menos de 1100 px
+de largura, os painéis viram camadas abertas pelos botões e fechadas pelo ×.
+
 | Controle | O que faz |
 |---|---|
 | **Do** | Uma ação. `open the door` vira `> You open the door.` e `I search my bag` vira `> You search your bag.` |
 | **Say** | Uma fala. `Who are you?` vira `> You say "Who are you?"` |
 | **Story** | Um trecho que você escreve direto na narrativa, sem marcador. O modelo continua a partir dele. |
 | **Continuar** | O modelo segue a história sem nova ação. Enter com a caixa vazia faz o mesmo (como no original). |
-| **Tentar de novo** | Gera de novo só o último resultado, mantendo a ação. |
+| **Tentar de novo** | Gera de novo só o último resultado, mantendo a ação. Nenhuma resposta se perde: cada uma vira uma versão do turno, sem limite, e o seletor `‹ 2/3 ›` ao lado do texto volta a qualquer uma. A versão escolhida é a que entra no contexto; as novas tentativas evitam repetir as anteriores. |
 | **Desfazer** | Remove o último turno inteiro. |
 | **Editar** | Liga o modo de edição: clique em qualquer trecho (abertura, ação ou resultado) para alterá-lo. Ao editar um turno antigo, você escolhe manter ou descartar os turnos seguintes. O texto editado entra no prompt como está. |
 | **Memória** | Fatos que o modelo deve lembrar, escritos como narrativa. Entram logo depois do contexto permanente e nunca saem do prompt. O mesmo diálogo edita o contexto permanente e o título, e mostra quantos tokens o próximo prompt vai usar. |
@@ -62,6 +72,11 @@ Dê dois cliques em `start.bat`. O jogo abre em <http://127.0.0.1:8000> (só nes
 | **Modelo / Idioma** (embaixo da caixa de texto, lado a lado) | Troca o modelo do jogo ou escolhe inglês direto, português direto ou tradução no meio da aventura. Se o tipo de modelo mudar (por exemplo, de GPT-2 para um modelo de chat), o preset é trocado junto; a escolha do idioma é mantida quando compatível. |
 | **Modelos** | Três abas. **Modelos locais**: qual Ollama está em uso, modelos instalados (com opção de remover) e downloads com barra de progresso. **Provedores de API**: chaves e endereços de OpenAI, Claude, 9router e `/v1/completions`. **Tradutores**: baixar ou remover o tradutor local. |
 | **Texto original** | Com a tradução ligada, mostra o texto que o modelo vê, no idioma em que cada trecho foi salvo. |
+| **Parar** | Durante a geração, o botão Enviar vira **Parar** e interrompe o modelo na hora, inclusive enquanto ele lê o prompt ou pensa. Parando antes de a narração começar, nada é salvo; no meio da narração, o trecho já escrito vira o resultado do turno. |
+| **TranslateGemma** | Tradutor de narração (Google, `translategemma:4b`, 3,3 GB, baixe em Modelos ou com `ollama pull translategemma:4b`). Em **Idioma → Português com tradução por modelo de IA**, escolha o `translategemma:4b`: ele traduz **só a narração** (inglês → português), no formato oficial do modelo, e o que você escreve em português vai para o inglês pelo **Argos** (baixe em Modelos → Tradutores). A tradução é feita depois da jogada, em tempo real: o português aparece sendo escrito no parágrafo e dá para jogar enquanto isso. Roda na CPU, para não tirar o narrador da GPU; num PC como um i7-3770 leva cerca de 40–60 s por parágrafo. Também dá para usá-lo sob demanda, clicando num parágrafo (balão de tradução). |
+| **Narração ao vivo** | Enquanto o modelo escreve, a sua ação aparece na história e a narração vai sendo escrita logo abaixo, no ritmo da geração (modelos do Ollama, em chat ou texto puro). É uma prévia: ao terminar, entra o texto final, já pós-processado. Se uma tentativa for rejeitada, a prévia recomeça. |
+| **Raciocínio** | Painel à esquerda só com o raciocínio do modelo (a narração fica na história), em tempo real, antes da narração. Ligue "Pensar antes de narrar" no painel (modelos de chat do Ollama com raciocínio, como o Qwen3). O raciocínio fica guardado em cada turno para rever depois, mas **nunca entra no contexto**. Há um limite de tokens de raciocínio, reservado no orçamento do prompt; passando dele, o modelo narra sem raciocínio. Cada turno fica mais lento. |
+| **Clique num trecho** | Abre um balão de tradução, como o "Traduzir" do Chrome: escolha o tradutor (Argos ou qualquer modelo de chat) e o trecho aparece em português, com "Mostrar original" para voltar. Funciona também em inglês direto. "Traduzir todos" traduz os trechos que faltam. A tradução fica guardada na aventura e nunca entra no prompt. No modo de edição aparece sempre o original. |
 | **Nova aventura** | Cenários prontos (Fantasia, Mistério, Apocalipse, Cyberpunk, Medieval) ou Personalizado. Você escolhe classe, nome e inventário; o contexto e a abertura são montados e continuam editáveis. "Outra abertura" troca a cena inicial. |
 | **Raw baseline** | Mostra, abaixo de cada turno, a saída bruta do modelo antes do pós-processamento. Veja "Raw Baseline" abaixo. |
 | **Depuração** | Prompt exato enviado, resposta bruta e processada, tokens, tokens/s, seed, turnos dentro e fora do contexto, tentativas rejeitadas. "Pré-visualizar próximo prompt" monta o prompt de um Continuar sem chamar o modelo. |
@@ -199,6 +214,16 @@ O preset é sugerido pelo backend e pelo nome do modelo:
 | os demais modelos do Ollama | Modelo de chat local |
 | os demais no `/v1/completions` (só texto puro) | Modelo base moderno |
 
+**Corte em blocos e estimativa calibrada.** Fora o Classic 2019, os presets cortam os turnos
+antigos em blocos ("Cortar turnos antigos em blocos de", em Configurações: 4 no modelo base,
+8 nos modelos de chat, 10 no Qwen 3.5). O começo do prompt fica igual por vários turnos, e o
+Ollama reaproveita o que já processou em vez de reler o histórico inteiro a cada jogada.
+Saves antigos recebem o valor do seu preset. Na contagem estimada, depois de cada geração o
+jogo compara o tamanho do prompt com a contagem real devolvida pelo backend e passa a usar
+essa proporção com 8% de margem (o painel Contexto mostra "calibrado (… caracteres/token)").
+Em inglês isso libera cerca de 25% do orçamento que os 3 caracteres/token fixos desperdiçavam.
+Trocar de modelo volta para a estimativa conservadora até a próxima geração.
+
 Aplicar um preset substitui os parâmetros da aventura, inclusive o formato do prompt,
 preservando a escolha de idioma e tradução quando compatível. Trocar o modelo na barra de
 baixo aplica o preset sugerido quando ele difere do preset da aventura. Português direto
@@ -223,8 +248,9 @@ de determinadas falas e decisões inventadas; ela não detecta toda ação indev
 
 O orçamento de **15.000 tokens estimados** inclui instrução, contexto, memória, abertura,
 histórico selecionado, marcas das mensagens e ação atual. A janela de **16.384** deixa uma
-folga de 1.384 tokens: 150 para a resposta e 1.234 de margem adicional. A contagem usa três
-caracteres por token e não reproduz exatamente o tokenizer nem o template do Qwen.
+folga de 1.384 tokens: 150 para a resposta e 1.234 de margem adicional. A contagem começa com
+três caracteres por token e depois se calibra pela contagem real do Ollama (veja "Corte em
+blocos e estimativa calibrada"); ela não reproduz exatamente o tokenizer nem o template do Qwen.
 
 **Histórico salvo não é contexto ilimitado.** O preset considera até 100 turnos, mas só envia
 os que couberem no orçamento, retirando primeiro a abertura e depois os turnos mais antigos

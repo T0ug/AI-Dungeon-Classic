@@ -57,10 +57,11 @@ const elements = {
 };
 const submit = { disabled: false };
 const nodes = {
-  'memory-form': { elements, querySelector() { return submit; } },
-  'memory-lang': {}, 'memory-tokens': {}, 'memory-dialog': { showModal() {} },
+  'memory-form': { elements, dataset: {}, querySelector() { return submit; } },
+  'memory-lang': {}, 'memory-tokens': {}, 'memory-dialog': { show() {} },
 };
 const $ = id => nodes[id];
+function showView() {}  // a Memória abre no painel direito (sem diálogo por cima da tela)
 const state = { story: {
   id: 'test', title: 'Title', memory: 'Memória em português.', context: 'Old context.',
   field_languages: { memory: 'pt', context: 'en' },

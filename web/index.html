@@ -16,431 +16,474 @@
       <button type="button" id="btn-load" title="Abrir, importar ou exportar aventuras salvas">Carregar</button>
       <button type="button" id="btn-models" title="Modelos do Ollama, provedores de API e tradutores">Modelos</button>
       <button type="button" id="btn-new">Nova aventura</button>
+      <button type="button" id="btn-reasoning" aria-pressed="false" aria-controls="reasoning-panel" title="O raciocínio do modelo em tempo real, antes da narração. Não entra no contexto">Raciocínio</button>
       <button type="button" id="btn-context" aria-pressed="false" aria-controls="context-panel" title="O que o modelo recebe agora, trecho a trecho, e quanto do contexto está ocupado">Contexto</button>
       <button type="button" id="btn-debug" aria-pressed="false" aria-controls="debug">Depuração</button>
     </div>
   </header>
 
   <div class="layout">
-    <main id="main" class="main">
-      <section id="empty" class="empty" hidden>
-        <p class="empty-title">Nenhuma aventura ainda.</p>
-        <p>Escreva quem você é e o começo da cena. O modelo completa o resto.</p>
-        <button type="button" class="primary" id="btn-empty-new">Começar uma aventura</button>
-      </section>
-      <p id="story-language" class="muted small" hidden></p>
-      <article id="story" class="story" aria-live="polite"></article>
-      <div id="cursor" class="cursor" hidden aria-label="Gerando">▌</div>
-    </main>
-
-    <aside id="debug" class="debug" hidden aria-label="Depuração">
-      <div class="debug-head">
-        <div class="tabs" role="tablist">
-          <button type="button" role="tab" class="tab active" data-tab="gen" aria-selected="true">Última geração</button>
-          <button type="button" role="tab" class="tab" data-tab="settings" aria-selected="false">Configurações</button>
+    <aside id="left-panel" class="side-panel left" aria-label="Painel esquerdo">
+      <section id="reasoning-panel" class="panel-view debug reasoning-panel" aria-label="Raciocínio do modelo">
+        <div class="debug-head">
+          <strong class="panel-title">Raciocínio do modelo</strong>
+          <button type="button" class="icon panel-close" id="btn-reasoning-close" aria-label="Fechar raciocínio">×</button>
         </div>
-        <button type="button" class="icon" id="btn-debug-close" aria-label="Fechar depuração">×</button>
-      </div>
-
-      <section class="tab-panel" data-panel="gen">
-        <div class="dbg-actions">
-          <button type="button" class="small-btn" id="btn-preview" title="Monta o prompt de um Continuar sem chamar o modelo">Pré-visualizar próximo prompt</button>
-          <button type="button" class="small-btn" id="btn-last-gen">Última geração</button>
+        <div class="rs-controls">
+          <label class="check"><input type="checkbox" id="rs-think"> Pensar antes de narrar</label>
+          <label class="rs-budget">limite <input type="number" id="rs-budget" min="16" max="32768" step="64"> tokens</label>
         </div>
-        <p id="dbg-source" class="muted small"></p>
-        <dl id="dbg-metrics" class="metrics"></dl>
-        <div id="dbg-warnings"></div>
-        <h3>Tentativas</h3>
-        <ol id="dbg-attempts" class="attempts"></ol>
-        <div class="pre-head"><h3 id="dbg-prompt-title">Prompt enviado</h3><button type="button" class="small-btn" data-copy="dbg-prompt">Copiar</button></div>
-        <pre id="dbg-prompt" class="pre"></pre>
-        <div class="pre-head"><h3>Resposta bruta</h3><button type="button" class="small-btn" data-copy="dbg-raw">Copiar</button></div>
-        <pre id="dbg-raw" class="pre"></pre>
-        <div class="pre-head"><h3>Resposta processada</h3><button type="button" class="small-btn" data-copy="dbg-processed">Copiar</button></div>
-        <pre id="dbg-processed" class="pre"></pre>
-        <div id="dbg-baseline-box" hidden>
-          <div class="pre-head"><h3>Raw baseline (sem harness)</h3><button type="button" class="small-btn" data-copy="dbg-baseline">Copiar</button></div>
-          <p id="dbg-baseline-meta" class="muted small"></p>
-          <pre id="dbg-baseline" class="pre"></pre>
-        </div>
+        <p id="rs-hint" class="muted small"></p>
+        <label class="rs-view">Mostrar <select id="rs-view"></select></label>
+        <p id="rs-status" class="rs-status"></p>
+        <div id="rs-body" class="rs-body"></div>
       </section>
 
-      <section class="tab-panel" data-panel="settings" hidden>
-        <form id="settings-form" class="settings">
-          <fieldset>
+      <dialog id="new-dialog">
+        <form id="new-form" method="dialog">
+          <div class="dialog-head"><h2>Nova aventura</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
+          <div class="scenario-grid">
+            <label>Cenário
+              <select id="sc-scenario"></select>
+            </label>
+            <label data-scenario-only>Classe
+              <select id="sc-character"></select>
+            </label>
+            <label data-scenario-only>Nome <small>opcional</small>
+              <input id="sc-name" maxlength="60" placeholder="ex.: Arthur" autocomplete="off">
+            </label>
+            <label data-scenario-only>Inventário <small>separado por vírgulas</small>
+              <input id="sc-items" maxlength="300" autocomplete="off">
+            </label>
+          </div>
+          <p class="muted small scenario-hint" data-scenario-only>
+            Os campos abaixo são preenchidos pelo cenário (em inglês) e podem ser editados.
+            <button type="button" class="small-btn" id="sc-next">Outra abertura</button>
+          </p>
+          <label>Título
+            <input name="title" maxlength="200">
+          </label>
+          <label>Contexto permanente <small>Quem você é e o seu mundo. Fica sempre no prompt.</small>
+            <textarea name="context" rows="3" placeholder="You are Arthur, a wizard living in the kingdom of Eldoria. You have a staff and a spellbook."></textarea>
+          </label>
+          <label>Abertura <small>O começo da cena. O modelo completa a última frase.</small>
+            <textarea name="opening" rows="4" placeholder="You arrive at an abandoned tower deep inside a mysterious forest. As you approach the entrance, you notice"></textarea>
+          </label>
+          <label>Memória <small>Opcional. Fatos que o modelo deve lembrar, escritos como narrativa.</small>
+            <textarea name="memory" rows="2"></textarea>
+          </label>
+          <div class="radio-row">
+            <span class="muted small">Os textos acima estão em:</span>
+            <label class="radio"><input type="radio" name="language" value="en" checked> inglês</label>
+            <label class="radio"><input type="radio" name="language" value="pt"> português</label>
+          </div>
+
+          <fieldset class="model-box">
             <legend>Modelo</legend>
-            <label>Backend <select name="story.backend" class="backend-select" data-picker="st-model"></select></label>
-            <label>Modelo
-              <span class="model-picker" id="st-model">
-                <select class="model-select"></select>
-                <input type="text" class="model-custom" name="story.model" spellcheck="false" placeholder="nome do modelo" hidden>
-              </span>
-            </label>
-            <label class="wide">Preset <small>(substitui os parâmetros abaixo; a tradução fica como está)</small>
-              <span class="inline-row">
-                <select id="preset-apply-select" class="preset-select"></select>
-                <button type="button" id="btn-apply-preset">Aplicar preset</button>
-              </span>
-            </label>
+            <div class="scenario-grid three">
+              <label>Backend
+                <select name="backend" class="backend-select" data-picker="nm-model"></select>
+              </label>
+              <label>Modelo
+                <span class="model-picker" id="nm-model">
+                  <select class="model-select"></select>
+                  <input type="text" class="model-custom" name="model" autocomplete="off" spellcheck="false" placeholder="nome do modelo" hidden>
+                </span>
+              </label>
+              <label>Preset
+                <select name="preset" class="preset-select"></select>
+              </label>
+            </div>
+            <p class="muted small" id="nm-hint"></p>
           </fieldset>
-          <fieldset>
+
+          <fieldset class="model-box">
             <legend>Idioma da partida</legend>
-            <label class="wide">Como jogar
-              <select id="st-language-mode" name="language_mode" class="language-mode">
+            <label>Como jogar
+              <select id="nm-language-mode" name="language_mode" class="language-mode">
                 <option value="en">Inglês direto</option>
                 <option value="direct_pt">Português direto (sem tradutor)</option>
                 <option value="argos">Português com tradução local (Argos)</option>
                 <option value="llm">Português com tradução por modelo de IA</option>
               </select>
             </label>
-            <p id="st-language-hint" class="muted small wide"></p>
-            <label data-llm-only>Backend do tradutor <select name="translation.backend" class="backend-select chat-only" data-picker="st-tr-model"></select></label>
-            <label data-llm-only>Modelo do tradutor
-              <span class="model-picker" id="st-tr-model">
-                <select class="model-select"></select>
-                <input type="text" class="model-custom" name="translation.model" spellcheck="false" placeholder="nome do modelo" hidden>
-              </span>
-            </label>
+            <div class="scenario-grid three" id="nm-translation" hidden>
+              <label data-llm-only>Backend
+                <select name="translation_backend" class="backend-select chat-only" data-picker="nm-tr-model"></select>
+              </label>
+              <label data-llm-only>Modelo
+                <span class="model-picker" id="nm-tr-model">
+                  <select class="model-select"></select>
+                  <input type="text" class="model-custom" name="translation_model" spellcheck="false" placeholder="nome do modelo" hidden>
+                </span>
+              </label>
+            </div>
+            <p class="muted small" id="nm-translation-hint"></p>
           </fieldset>
-          <fieldset class="prompt-box">
-            <legend>Formato do prompt</legend>
-            <label class="wide">Formato
-              <select name="prompt.mode" class="prompt-mode">
-                <option value="raw">Texto puro (como em 2019)</option>
-                <option value="chat">Chat com instrução</option>
-              </select>
-            </label>
-            <label class="wide" data-chat-only hidden>Instrução (system) <small>(o contexto permanente e a memória vão logo depois)</small>
-              <textarea name="prompt.system_prompt" rows="6" maxlength="4000" spellcheck="false"></textarea>
-            </label>
-          </fieldset>
-          <fieldset>
-            <legend>Inferência</legend>
-            <label>temperature <input type="number" step="0.05" min="0" max="5" name="inference.temperature"></label>
-            <label>top_p <input type="number" step="0.01" min="0" max="1" name="inference.top_p"></label>
-            <label>top_k <input type="number" step="1" min="0" name="inference.top_k"></label>
-            <label>repeat_penalty <input type="number" step="0.0001" min="0" name="inference.repeat_penalty"></label>
-            <label>repeat_last_n <input type="number" step="1" min="-1" name="inference.repeat_last_n"></label>
-            <label>num_ctx <input type="number" step="1" min="64" name="inference.num_ctx"></label>
-            <label>num_predict <input type="number" step="1" min="1" name="inference.num_predict"></label>
-            <label>keep_alive <input type="text" name="inference.keep_alive"></label>
-            <label class="wide">stop <small>(lista JSON)</small> <input type="text" name="inference.stop" spellcheck="false"></label>
-          </fieldset>
-          <fieldset>
-            <legend>Contexto</legend>
-            <label>Limite do prompt (tokens) <input type="number" step="1" min="16" name="context.max_prompt_tokens"></label>
-            <label>Turnos na memória <input type="number" step="1" min="0" name="context.memory_turns"></label>
-            <label>Abertura sai após N turnos <small>(-1 = enquanto couber)</small> <input type="number" step="1" min="-1" name="context.keep_opening_turns"></label>
-            <label>Contagem de tokens
-              <select name="context.tokenizer">
-                <option value="gpt2">GPT-2 (exata para o aidungeon)</option>
-                <option value="approx">Estimada (outros modelos)</option>
-              </select>
-            </label>
-          </fieldset>
-          <fieldset>
-            <legend>Geração</legend>
-            <label>Novas tentativas <small>(0 = como o original)</small> <input type="number" step="1" min="0" max="10" name="generation.max_retries"></label>
-            <label>Similaridade máxima <input type="number" step="0.01" min="0" max="1" name="generation.similarity_threshold"></label>
-            <label class="check"><input type="checkbox" name="generation.check_internal_repetition"> Rejeitar frases repetidas na resposta</label>
-            <label class="check"><input type="checkbox" name="generation.raw_baseline"> Raw Baseline: mostrar a saída bruta de cada geração (gera sem stop e corta depois)</label>
-            <label>Tamanho mínimo <small>(palavras; 0 = desligado)</small> <input type="number" step="1" min="0" max="2000" name="generation.min_words"></label>
-            <label>Continuações automáticas <small>(máximo)</small> <input type="number" step="1" min="0" max="10" name="generation.max_extensions"></label>
-            <label class="wide">Strict Player Agency <small>(experimental)</small>
-              <select name="generation.player_agency">
-                <option value="off">Desligado (como o original)</option>
-                <option value="cut">Cortar a frase em que o modelo decide ou fala por você</option>
-                <option value="retry">Gerar de novo quando isso acontecer</option>
-              </select>
-            </label>
-          </fieldset>
-          <div class="settings-actions">
+          <p id="new-error" class="form-error" hidden></p>
+          <div class="dialog-actions">
+            <button type="button" id="btn-new-cancel">Cancelar</button>
+            <button type="submit" class="primary" id="btn-new-start">Começar</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="load-dialog">
+        <div class="dialog-body">
+          <div class="dialog-head"><h2>Aventuras salvas</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
+          <p class="muted small">Tudo é salvo automaticamente a cada turno. Apagar manda a aventura para a Lixeira do Windows, de onde dá para restaurar.</p>
+          <ul id="load-list" class="load-list"></ul>
+          <div class="export-row" id="export-row">
+            <span class="muted small">Exportar a aventura atual:</span>
+            <a class="button-link" id="export-txt" download>Texto (.txt)</a>
+            <a class="button-link" id="export-json" download>JSON</a>
+          </div>
+          <div class="export-row">
+            <span class="muted small">Trazer de outra máquina:</span>
+            <label class="button-link file-button">Importar JSON<input type="file" id="import-file" accept=".json,application/json"></label>
+          </div>
+          <div class="dialog-actions">
+            <button type="button" data-close>Fechar</button>
+          </div>
+        </div>
+      </dialog>
+
+    </aside>
+
+    <div class="center">
+      <main id="main" class="main">
+        <section id="empty" class="empty" hidden>
+          <p class="empty-title">Nenhuma aventura ainda.</p>
+          <p>Escreva quem você é e o começo da cena. O modelo completa o resto.</p>
+          <button type="button" class="primary" id="btn-empty-new">Começar uma aventura</button>
+        </section>
+        <p id="story-language" class="muted small" hidden></p>
+        <article id="story" class="story" aria-live="polite"></article>
+          <div id="live-ghost" class="story live-ghost" hidden aria-live="off"></div>
+        <div id="cursor" class="cursor" hidden aria-label="Gerando">▌</div>
+      </main>
+      <footer class="composer">
+        <div id="notice" class="notice" hidden role="status"></div>
+        <div class="controls">
+          <div class="modes" role="radiogroup" aria-label="Modo de entrada">
+            <button type="button" class="mode active" data-mode="do" role="radio" aria-checked="true" title="Uma ação">Do</button>
+            <button type="button" class="mode" data-mode="say" role="radio" aria-checked="false" title="Uma fala">Say</button>
+            <button type="button" class="mode" data-mode="story" role="radio" aria-checked="false" title="Um trecho da narrativa, sem marcador">Story</button>
+          </div>
+          <div class="turn-actions">
+            <button type="button" id="btn-continue" title="O modelo continua sem nova ação (Enter com a caixa vazia)">Continuar</button>
+            <button type="button" id="btn-retry" title="Gera de novo só o último resultado">Tentar de novo</button>
+            <button type="button" id="btn-undo" title="Remove o último turno">Desfazer</button>
+            <button type="button" id="btn-edit" aria-pressed="false" title="Clique num trecho da história para editá-lo">Editar</button>
+            <label class="check small" title="Mostra abaixo de cada turno a saída bruta do modelo, antes do pós-processamento. As gerações passam a rodar sem stop, como em 2019 (geram todos os tokens e são cortadas depois)."><input type="checkbox" id="raw-baseline"> Raw baseline</label>
+            <label class="check small" id="original-toggle" hidden title="Mostra cada trecho no idioma em que foi salvo"><input type="checkbox" id="show-original"> Texto original</label>
+            <label class="check small"><input type="checkbox" id="autoscroll" checked> Rolagem automática</label>
+          </div>
+        </div>
+        <form id="action-form" class="input-row">
+          <span class="prompt-mark" aria-hidden="true">&gt;</span>
+          <textarea id="input" rows="1" autocomplete="off" spellcheck="false" placeholder="O que você faz? (ex.: open the door)"></textarea>
+          <button type="submit" id="btn-send" class="primary">Enviar</button>
+        </form>
+        <div class="quickbar" id="quickbar" hidden>
+          <label title="Troca o modelo que escreve a história. Se o tipo de modelo mudar, o preset é trocado junto.">Modelo
+            <select id="quick-model"></select>
+          </label>
+          <label title="Escolhe inglês, português direto ou português com tradução">Idioma
+            <select id="quick-translation"></select>
+          </label>
+        </div>
+      </footer>
+    </div>
+
+    <div id="tr-bubble" class="tr-bubble" hidden role="dialog" aria-label="Traduzir trecho">
+      <div class="tr-bubble-head">
+        <span id="tr-bubble-title">Traduzir para português</span>
+        <button type="button" class="link" id="tr-bubble-close" aria-label="Fechar">×</button>
+      </div>
+      <label class="tr-bubble-field">Tradutor
+        <select id="tr-bubble-translator"></select>
+      </label>
+      <div class="tr-bubble-actions">
+        <button type="button" class="primary" id="tr-bubble-go">Traduzir</button>
+        <button type="button" id="tr-bubble-toggle" hidden>Mostrar original</button>
+        <button type="button" id="tr-bubble-all" title="Traduz todos os trechos em inglês que ainda não têm tradução">Traduzir todos</button>
+      </div>
+      <p id="tr-bubble-status" class="tr-bubble-status" hidden></p>
+    </div>
+
+    <aside id="right-panel" class="side-panel right" aria-label="Painel direito">
+      <section id="context-panel" class="panel-view debug context-panel" aria-label="Contexto da sessão">
+        <div class="debug-head">
+          <span class="panel-title">Contexto da sessão</span>
+          <button type="button" class="icon panel-close" id="btn-context-close" aria-label="Fechar contexto">×</button>
+        </div>
+        <div class="ctx-usage">
+          <div class="ctx-bar" role="meter" aria-label="Uso do contexto"><div id="ctx-bar-used"></div></div>
+          <p id="ctx-numbers" class="ctx-numbers"></p>
+          <p id="ctx-meta" class="muted small"></p>
+        </div>
+        <p id="ctx-note" class="muted small" hidden></p>
+        <p id="ctx-error" class="form-error" hidden></p>
+        <div id="ctx-sections"></div>
+      </section>
+
+      <section id="debug" class="panel-view debug" hidden aria-label="Depuração">
+        <div class="debug-head">
+          <div class="tabs" role="tablist">
+            <button type="button" role="tab" class="tab active" data-tab="gen" aria-selected="true">Última geração</button>
+            <button type="button" role="tab" class="tab" data-tab="settings" aria-selected="false">Configurações</button>
+          </div>
+          <button type="button" class="icon panel-close" id="btn-debug-close" aria-label="Fechar depuração">×</button>
+        </div>
+
+        <section class="tab-panel" data-panel="gen">
+          <div class="dbg-actions">
+            <button type="button" class="small-btn" id="btn-preview" title="Monta o prompt de um Continuar sem chamar o modelo">Pré-visualizar próximo prompt</button>
+            <button type="button" class="small-btn" id="btn-last-gen">Última geração</button>
+          </div>
+          <p id="dbg-source" class="muted small"></p>
+          <dl id="dbg-metrics" class="metrics"></dl>
+          <div id="dbg-warnings"></div>
+          <h3>Tentativas</h3>
+          <ol id="dbg-attempts" class="attempts"></ol>
+          <div class="pre-head"><h3 id="dbg-prompt-title">Prompt enviado</h3><button type="button" class="small-btn" data-copy="dbg-prompt">Copiar</button></div>
+          <pre id="dbg-prompt" class="pre"></pre>
+          <div class="pre-head"><h3>Resposta bruta</h3><button type="button" class="small-btn" data-copy="dbg-raw">Copiar</button></div>
+          <pre id="dbg-raw" class="pre"></pre>
+          <div class="pre-head"><h3>Resposta processada</h3><button type="button" class="small-btn" data-copy="dbg-processed">Copiar</button></div>
+          <pre id="dbg-processed" class="pre"></pre>
+          <div id="dbg-baseline-box" hidden>
+            <div class="pre-head"><h3>Raw baseline (sem harness)</h3><button type="button" class="small-btn" data-copy="dbg-baseline">Copiar</button></div>
+            <p id="dbg-baseline-meta" class="muted small"></p>
+            <pre id="dbg-baseline" class="pre"></pre>
+          </div>
+        </section>
+
+        <section class="tab-panel" data-panel="settings" hidden>
+          <form id="settings-form" class="settings">
+            <fieldset>
+              <legend>Modelo</legend>
+              <label>Backend <select name="story.backend" class="backend-select" data-picker="st-model"></select></label>
+              <label>Modelo
+                <span class="model-picker" id="st-model">
+                  <select class="model-select"></select>
+                  <input type="text" class="model-custom" name="story.model" spellcheck="false" placeholder="nome do modelo" hidden>
+                </span>
+              </label>
+              <label class="wide">Preset <small>(substitui os parâmetros abaixo; a tradução fica como está)</small>
+                <span class="inline-row">
+                  <select id="preset-apply-select" class="preset-select"></select>
+                  <button type="button" id="btn-apply-preset">Aplicar preset</button>
+                </span>
+              </label>
+            </fieldset>
+            <fieldset>
+              <legend>Idioma da partida</legend>
+              <label class="wide">Como jogar
+                <select id="st-language-mode" name="language_mode" class="language-mode">
+                  <option value="en">Inglês direto</option>
+                  <option value="direct_pt">Português direto (sem tradutor)</option>
+                  <option value="argos">Português com tradução local (Argos)</option>
+                  <option value="llm">Português com tradução por modelo de IA</option>
+                </select>
+              </label>
+              <p id="st-language-hint" class="muted small wide"></p>
+              <label data-llm-only>Backend do tradutor <select name="translation.backend" class="backend-select chat-only" data-picker="st-tr-model"></select></label>
+              <label data-llm-only>Modelo do tradutor
+                <span class="model-picker" id="st-tr-model">
+                  <select class="model-select"></select>
+                  <input type="text" class="model-custom" name="translation.model" spellcheck="false" placeholder="nome do modelo" hidden>
+                </span>
+              </label>
+            </fieldset>
+            <fieldset class="prompt-box">
+              <legend>Formato do prompt</legend>
+              <label class="wide">Formato
+                <select name="prompt.mode" class="prompt-mode">
+                  <option value="raw">Texto puro (como em 2019)</option>
+                  <option value="chat">Chat com instrução</option>
+                </select>
+              </label>
+              <label class="wide" data-chat-only hidden>Instrução (system) <small>(o contexto permanente e a memória vão logo depois)</small>
+                <textarea name="prompt.system_prompt" rows="6" maxlength="4000" spellcheck="false"></textarea>
+              </label>
+            </fieldset>
+            <fieldset>
+              <legend>Inferência</legend>
+              <label>temperature <input type="number" step="0.05" min="0" max="5" name="inference.temperature"></label>
+              <label>top_p <input type="number" step="0.01" min="0" max="1" name="inference.top_p"></label>
+              <label>top_k <input type="number" step="1" min="0" name="inference.top_k"></label>
+              <label>repeat_penalty <input type="number" step="0.0001" min="0" name="inference.repeat_penalty"></label>
+              <label>repeat_last_n <input type="number" step="1" min="-1" name="inference.repeat_last_n"></label>
+              <label>num_ctx <input type="number" step="1" min="64" name="inference.num_ctx"></label>
+              <label>num_predict <input type="number" step="1" min="1" name="inference.num_predict"></label>
+              <label>keep_alive <input type="text" name="inference.keep_alive"></label>
+              <label class="check" data-chat-only><input type="checkbox" name="inference.think"> Pensar antes de narrar <small>(think; aparece no painel Raciocínio, nunca no contexto)</small></label>
+              <label data-chat-only>Limite do raciocínio (tokens) <input type="number" step="1" min="16" max="32768" name="inference.think_budget"></label>
+              <label class="wide">stop <small>(lista JSON)</small> <input type="text" name="inference.stop" spellcheck="false"></label>
+            </fieldset>
+            <fieldset>
+              <legend>Contexto</legend>
+              <label>Limite do prompt (tokens) <input type="number" step="1" min="16" name="context.max_prompt_tokens"></label>
+              <label>Turnos na memória <input type="number" step="1" min="0" name="context.memory_turns"></label>
+              <label>Cortar turnos antigos em blocos de <small>(1 = um por vez, como em 2019; blocos maiores reaproveitam o cache do Ollama)</small> <input type="number" step="1" min="1" max="100" name="context.trim_turns"></label>
+              <label>Abertura sai após N turnos <small>(-1 = enquanto couber)</small> <input type="number" step="1" min="-1" name="context.keep_opening_turns"></label>
+              <label>Contagem de tokens
+                <select name="context.tokenizer">
+                  <option value="gpt2">GPT-2 (exata para o aidungeon)</option>
+                  <option value="approx">Estimada (outros modelos)</option>
+                </select>
+              </label>
+            </fieldset>
+            <fieldset>
+              <legend>Geração</legend>
+              <label>Novas tentativas <small>(0 = como o original)</small> <input type="number" step="1" min="0" max="10" name="generation.max_retries"></label>
+              <label>Similaridade máxima <input type="number" step="0.01" min="0" max="1" name="generation.similarity_threshold"></label>
+              <label class="check"><input type="checkbox" name="generation.check_internal_repetition"> Rejeitar frases repetidas na resposta</label>
+              <label class="check"><input type="checkbox" name="generation.raw_baseline"> Raw Baseline: mostrar a saída bruta de cada geração (gera sem stop e corta depois)</label>
+              <label>Tamanho mínimo <small>(palavras; 0 = desligado)</small> <input type="number" step="1" min="0" max="2000" name="generation.min_words"></label>
+              <label>Continuações automáticas <small>(máximo)</small> <input type="number" step="1" min="0" max="10" name="generation.max_extensions"></label>
+              <label class="wide">Strict Player Agency <small>(experimental)</small>
+                <select name="generation.player_agency">
+                  <option value="off">Desligado (como o original)</option>
+                  <option value="cut">Cortar a frase em que o modelo decide ou fala por você</option>
+                  <option value="retry">Gerar de novo quando isso acontecer</option>
+                </select>
+              </label>
+            </fieldset>
+            <div class="settings-actions">
+              <button type="submit" class="primary">Salvar</button>
+            </div>
+            <p class="muted small">As configurações valem para esta aventura e são salvas com ela.</p>
+          </form>
+        </section>
+      </section>
+
+      <dialog id="memory-dialog">
+        <form id="memory-form" method="dialog">
+          <div class="dialog-head"><h2>Memória</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
+          <p id="memory-lang" class="muted small"></p>
+          <label>Memória <small>Fatos que o modelo deve lembrar, escritos como narrativa. Entra logo depois do contexto permanente.</small>
+            <textarea name="memory" rows="4" placeholder="You promised the queen you would find her lost son. You are afraid of spiders."></textarea>
+          </label>
+          <label>Idioma deste texto de memória
+            <select name="memory_language"><option value="en">Inglês</option><option value="pt">Português</option></select>
+          </label>
+          <label>Contexto permanente <small>Quem você é e o seu mundo. Nunca sai do prompt.</small>
+            <textarea name="context" rows="3"></textarea>
+          </label>
+          <label>Idioma deste texto de contexto
+            <select name="context_language"><option value="en">Inglês</option><option value="pt">Português</option></select>
+          </label>
+          <label>Título
+            <input name="title" maxlength="200">
+          </label>
+          <p id="memory-tokens" class="muted small"></p>
+          <div class="dialog-actions">
+            <button type="button" data-close>Cancelar</button>
             <button type="submit" class="primary">Salvar</button>
           </div>
-          <p class="muted small">As configurações valem para esta aventura e são salvas com ela.</p>
         </form>
-      </section>
-    </aside>
+      </dialog>
 
-    <aside id="context-panel" class="debug context-panel" hidden aria-label="Contexto da sessão">
-      <div class="debug-head">
-        <span class="panel-title">Contexto da sessão</span>
-        <button type="button" class="icon" id="btn-context-close" aria-label="Fechar contexto">×</button>
-      </div>
-      <div class="ctx-usage">
-        <div class="ctx-bar" role="meter" aria-label="Uso do contexto"><div id="ctx-bar-used"></div></div>
-        <p id="ctx-numbers" class="ctx-numbers"></p>
-        <p id="ctx-meta" class="muted small"></p>
-      </div>
-      <p id="ctx-note" class="muted small" hidden></p>
-      <p id="ctx-error" class="form-error" hidden></p>
-      <div id="ctx-sections"></div>
+      <dialog id="models-dialog">
+        <div class="dialog-body">
+          <div class="dialog-head"><h2>Modelos</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
+          <div class="tabs dialog-tabs" role="tablist">
+            <button type="button" role="tab" class="tab active" data-mtab="local" aria-selected="true">Modelos locais</button>
+            <button type="button" role="tab" class="tab" data-mtab="providers" aria-selected="false">Provedores de API</button>
+            <button type="button" role="tab" class="tab" data-mtab="translators" aria-selected="false">Tradutores</button>
+          </div>
+          <p id="models-error" class="form-error" hidden></p>
+
+          <section data-mpanel="local">
+            <p id="ollama-line" class="muted small"></p>
+            <p><button type="button" id="btn-ollama-start" hidden>Iniciar o Ollama</button></p>
+            <div id="pull-box" class="pull-box" hidden>
+              <div class="pull-head">
+                <span id="pull-title"></span>
+                <button type="button" class="small-btn" id="btn-pull-cancel">Cancelar</button>
+              </div>
+              <div class="progress"><div id="pull-bar"></div></div>
+              <p id="pull-status" class="muted small"></p>
+            </div>
+            <h3>Instalados</h3>
+            <ul id="models-installed" class="model-list"></ul>
+            <h3>Para baixar</h3>
+            <ul id="models-catalog" class="model-list"></ul>
+            <details class="custom-pull">
+              <summary>Outro modelo</summary>
+              <label>Nome na biblioteca do Ollama ou <code>hf.co/usuário/repositório:quantização</code>
+                <input id="custom-source" spellcheck="false" autocomplete="off" placeholder="hf.co/mradermacher/Qwen3-1.7B-Base-GGUF:Q8_0">
+              </label>
+              <label>Apelido <small>opcional, nome curto para usar no jogo</small>
+                <input id="custom-alias" spellcheck="false" autocomplete="off" placeholder="qwen3-base">
+              </label>
+              <button type="button" id="btn-custom-pull">Baixar</button>
+            </details>
+            <p class="muted small">Os modelos ficam na pasta do Ollama (<code>%USERPROFILE%\.ollama\models</code>). Prefira modelos <strong>base</strong>: modelos de chat escapam para respostas de assistente.</p>
+          </section>
+
+          <section data-mpanel="providers" hidden>
+            <p class="muted small">As chaves ficam criptografadas para o seu usuário do Windows, na pasta de dados do jogo. Elas nunca vão para os saves nem para a exportação. OpenAI e Claude cobram por uso: cada turno manda até o limite do prompt (6000 tokens no preset de API).</p>
+            <div id="providers-list"></div>
+          </section>
+
+          <section data-mpanel="translators" hidden>
+            <p class="muted small">O tradutor local roda na CPU, sem internet depois de baixado: uns 70 MB para cada sentido. Para usar um modelo de IA como tradutor, escolha "Modelo de IA" em Configurações → Tradução.</p>
+            <ul id="translator-list" class="model-list"></ul>
+            <div id="translator-box" class="pull-box" hidden>
+              <div class="pull-head"><span id="translator-title">Baixando os tradutores</span></div>
+              <div class="progress"><div id="translator-bar"></div></div>
+              <p id="translator-status" class="muted small"></p>
+            </div>
+            <p class="inline-row">
+              <button type="button" id="btn-translators-download">Baixar tradutores</button>
+              <button type="button" id="btn-translators-remove">Remover</button>
+            </p>
+            <p id="translator-credit" class="muted small"></p>
+          </section>
+
+          <div class="dialog-actions">
+            <button type="button" data-close>Fechar</button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog id="edit-dialog">
+        <form id="edit-form" method="dialog">
+          <div class="dialog-head"><h2 id="edit-title">Editar</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
+          <label id="edit-action-label"><span id="edit-action-caption">Ação</span>
+            <textarea name="action" rows="2" spellcheck="false"></textarea>
+            <select name="action_language" aria-label="Idioma da ação ou abertura"><option value="en">Original em inglês</option><option value="pt">Original em português</option></select>
+          </label>
+          <label id="edit-result-label"><span id="edit-result-caption">Resultado</span>
+            <textarea name="result" rows="7"></textarea>
+            <select name="result_language" aria-label="Idioma do resultado"><option value="en">Original em inglês</option><option value="pt">Original em português</option></select>
+          </label>
+          <div id="edit-pt" hidden>
+            <p class="muted small" id="edit-pt-shown"></p>
+            <label>Reescrever em português <small>Opcional. Um resultado original em inglês é traduzido ao salvar; um original em português permanece em português.</small>
+              <textarea name="result_pt" rows="4"></textarea>
+            </label>
+          </div>
+          <fieldset id="edit-after" class="edit-after">
+            <legend id="edit-after-legend"></legend>
+            <label class="radio"><input type="radio" name="after" value="keep" checked> Manter os turnos seguintes</label>
+            <label class="radio"><input type="radio" name="after" value="discard"> Descartar os turnos seguintes</label>
+          </fieldset>
+          <p class="muted small">Os campos principais mostram o texto original que entra no prompt. O idioma de cada trecho aparece na legenda.</p>
+          <p id="edit-error" class="form-error" hidden></p>
+          <div class="dialog-actions">
+            <button type="button" data-close>Cancelar</button>
+            <button type="submit" class="primary">Salvar</button>
+          </div>
+        </form>
+      </dialog>
+
     </aside>
   </div>
-
-  <footer class="composer">
-    <div id="notice" class="notice" hidden role="status"></div>
-    <div class="controls">
-      <div class="modes" role="radiogroup" aria-label="Modo de entrada">
-        <button type="button" class="mode active" data-mode="do" role="radio" aria-checked="true" title="Uma ação">Do</button>
-        <button type="button" class="mode" data-mode="say" role="radio" aria-checked="false" title="Uma fala">Say</button>
-        <button type="button" class="mode" data-mode="story" role="radio" aria-checked="false" title="Um trecho da narrativa, sem marcador">Story</button>
-      </div>
-      <div class="turn-actions">
-        <button type="button" id="btn-continue" title="O modelo continua sem nova ação (Enter com a caixa vazia)">Continuar</button>
-        <button type="button" id="btn-retry" title="Gera de novo só o último resultado">Tentar de novo</button>
-        <button type="button" id="btn-undo" title="Remove o último turno">Desfazer</button>
-        <button type="button" id="btn-edit" aria-pressed="false" title="Clique num trecho da história para editá-lo">Editar</button>
-        <label class="check small" title="Mostra abaixo de cada turno a saída bruta do modelo, antes do pós-processamento. As gerações passam a rodar sem stop, como em 2019 (geram todos os tokens e são cortadas depois)."><input type="checkbox" id="raw-baseline"> Raw baseline</label>
-        <label class="check small" id="original-toggle" hidden title="Mostra cada trecho no idioma em que foi salvo"><input type="checkbox" id="show-original"> Texto original</label>
-        <label class="check small"><input type="checkbox" id="autoscroll" checked> Rolagem automática</label>
-      </div>
-    </div>
-    <form id="action-form" class="input-row">
-      <span class="prompt-mark" aria-hidden="true">&gt;</span>
-      <textarea id="input" rows="1" autocomplete="off" spellcheck="false" placeholder="O que você faz? (ex.: open the door)"></textarea>
-      <button type="submit" id="btn-send" class="primary">Enviar</button>
-    </form>
-    <div class="quickbar" id="quickbar" hidden>
-      <label title="Troca o modelo que escreve a história. Se o tipo de modelo mudar, o preset é trocado junto.">Modelo
-        <select id="quick-model"></select>
-      </label>
-      <label title="Escolhe inglês, português direto ou português com tradução">Idioma
-        <select id="quick-translation"></select>
-      </label>
-    </div>
-  </footer>
-
-  <dialog id="new-dialog">
-    <form id="new-form" method="dialog">
-      <h2>Nova aventura</h2>
-      <div class="scenario-grid">
-        <label>Cenário
-          <select id="sc-scenario"></select>
-        </label>
-        <label data-scenario-only>Classe
-          <select id="sc-character"></select>
-        </label>
-        <label data-scenario-only>Nome <small>opcional</small>
-          <input id="sc-name" maxlength="60" placeholder="ex.: Arthur" autocomplete="off">
-        </label>
-        <label data-scenario-only>Inventário <small>separado por vírgulas</small>
-          <input id="sc-items" maxlength="300" autocomplete="off">
-        </label>
-      </div>
-      <p class="muted small scenario-hint" data-scenario-only>
-        Os campos abaixo são preenchidos pelo cenário (em inglês) e podem ser editados.
-        <button type="button" class="small-btn" id="sc-next">Outra abertura</button>
-      </p>
-      <label>Título
-        <input name="title" maxlength="200">
-      </label>
-      <label>Contexto permanente <small>Quem você é e o seu mundo. Fica sempre no prompt.</small>
-        <textarea name="context" rows="3" placeholder="You are Arthur, a wizard living in the kingdom of Eldoria. You have a staff and a spellbook."></textarea>
-      </label>
-      <label>Abertura <small>O começo da cena. O modelo completa a última frase.</small>
-        <textarea name="opening" rows="4" placeholder="You arrive at an abandoned tower deep inside a mysterious forest. As you approach the entrance, you notice"></textarea>
-      </label>
-      <label>Memória <small>Opcional. Fatos que o modelo deve lembrar, escritos como narrativa.</small>
-        <textarea name="memory" rows="2"></textarea>
-      </label>
-      <div class="radio-row">
-        <span class="muted small">Os textos acima estão em:</span>
-        <label class="radio"><input type="radio" name="language" value="en" checked> inglês</label>
-        <label class="radio"><input type="radio" name="language" value="pt"> português</label>
-      </div>
-
-      <fieldset class="model-box">
-        <legend>Modelo</legend>
-        <div class="scenario-grid three">
-          <label>Backend
-            <select name="backend" class="backend-select" data-picker="nm-model"></select>
-          </label>
-          <label>Modelo
-            <span class="model-picker" id="nm-model">
-              <select class="model-select"></select>
-              <input type="text" class="model-custom" name="model" autocomplete="off" spellcheck="false" placeholder="nome do modelo" hidden>
-            </span>
-          </label>
-          <label>Preset
-            <select name="preset" class="preset-select"></select>
-          </label>
-        </div>
-        <p class="muted small" id="nm-hint"></p>
-      </fieldset>
-
-      <fieldset class="model-box">
-        <legend>Idioma da partida</legend>
-        <label>Como jogar
-          <select id="nm-language-mode" name="language_mode" class="language-mode">
-            <option value="en">Inglês direto</option>
-            <option value="direct_pt">Português direto (sem tradutor)</option>
-            <option value="argos">Português com tradução local (Argos)</option>
-            <option value="llm">Português com tradução por modelo de IA</option>
-          </select>
-        </label>
-        <div class="scenario-grid three" id="nm-translation" hidden>
-          <label data-llm-only>Backend
-            <select name="translation_backend" class="backend-select chat-only" data-picker="nm-tr-model"></select>
-          </label>
-          <label data-llm-only>Modelo
-            <span class="model-picker" id="nm-tr-model">
-              <select class="model-select"></select>
-              <input type="text" class="model-custom" name="translation_model" spellcheck="false" placeholder="nome do modelo" hidden>
-            </span>
-          </label>
-        </div>
-        <p class="muted small" id="nm-translation-hint"></p>
-      </fieldset>
-      <p id="new-error" class="form-error" hidden></p>
-      <div class="dialog-actions">
-        <button type="button" id="btn-new-cancel">Cancelar</button>
-        <button type="submit" class="primary" id="btn-new-start">Começar</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="memory-dialog">
-    <form id="memory-form" method="dialog">
-      <h2>Memória</h2>
-      <p id="memory-lang" class="muted small"></p>
-      <label>Memória <small>Fatos que o modelo deve lembrar, escritos como narrativa. Entra logo depois do contexto permanente.</small>
-        <textarea name="memory" rows="4" placeholder="You promised the queen you would find her lost son. You are afraid of spiders."></textarea>
-      </label>
-      <label>Idioma deste texto de memória
-        <select name="memory_language"><option value="en">Inglês</option><option value="pt">Português</option></select>
-      </label>
-      <label>Contexto permanente <small>Quem você é e o seu mundo. Nunca sai do prompt.</small>
-        <textarea name="context" rows="3"></textarea>
-      </label>
-      <label>Idioma deste texto de contexto
-        <select name="context_language"><option value="en">Inglês</option><option value="pt">Português</option></select>
-      </label>
-      <label>Título
-        <input name="title" maxlength="200">
-      </label>
-      <p id="memory-tokens" class="muted small"></p>
-      <div class="dialog-actions">
-        <button type="button" data-close>Cancelar</button>
-        <button type="submit" class="primary">Salvar</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="load-dialog">
-    <div class="dialog-body">
-      <h2>Aventuras salvas</h2>
-      <p class="muted small">Tudo é salvo automaticamente a cada turno. Apagar manda a aventura para a Lixeira do Windows, de onde dá para restaurar.</p>
-      <ul id="load-list" class="load-list"></ul>
-      <div class="export-row" id="export-row">
-        <span class="muted small">Exportar a aventura atual:</span>
-        <a class="button-link" id="export-txt" download>Texto (.txt)</a>
-        <a class="button-link" id="export-json" download>JSON</a>
-      </div>
-      <div class="export-row">
-        <span class="muted small">Trazer de outra máquina:</span>
-        <label class="button-link file-button">Importar JSON<input type="file" id="import-file" accept=".json,application/json"></label>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" data-close>Fechar</button>
-      </div>
-    </div>
-  </dialog>
-
-  <dialog id="edit-dialog">
-    <form id="edit-form" method="dialog">
-      <h2 id="edit-title">Editar</h2>
-      <label id="edit-action-label"><span id="edit-action-caption">Ação</span>
-        <textarea name="action" rows="2" spellcheck="false"></textarea>
-        <select name="action_language" aria-label="Idioma da ação ou abertura"><option value="en">Original em inglês</option><option value="pt">Original em português</option></select>
-      </label>
-      <label id="edit-result-label"><span id="edit-result-caption">Resultado</span>
-        <textarea name="result" rows="7"></textarea>
-        <select name="result_language" aria-label="Idioma do resultado"><option value="en">Original em inglês</option><option value="pt">Original em português</option></select>
-      </label>
-      <div id="edit-pt" hidden>
-        <p class="muted small" id="edit-pt-shown"></p>
-        <label>Reescrever em português <small>Opcional. Um resultado original em inglês é traduzido ao salvar; um original em português permanece em português.</small>
-          <textarea name="result_pt" rows="4"></textarea>
-        </label>
-      </div>
-      <fieldset id="edit-after" class="edit-after">
-        <legend id="edit-after-legend"></legend>
-        <label class="radio"><input type="radio" name="after" value="keep" checked> Manter os turnos seguintes</label>
-        <label class="radio"><input type="radio" name="after" value="discard"> Descartar os turnos seguintes</label>
-      </fieldset>
-      <p class="muted small">Os campos principais mostram o texto original que entra no prompt. O idioma de cada trecho aparece na legenda.</p>
-      <p id="edit-error" class="form-error" hidden></p>
-      <div class="dialog-actions">
-        <button type="button" data-close>Cancelar</button>
-        <button type="submit" class="primary">Salvar</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="models-dialog">
-    <div class="dialog-body">
-      <h2>Modelos</h2>
-      <div class="tabs dialog-tabs" role="tablist">
-        <button type="button" role="tab" class="tab active" data-mtab="local" aria-selected="true">Modelos locais</button>
-        <button type="button" role="tab" class="tab" data-mtab="providers" aria-selected="false">Provedores de API</button>
-        <button type="button" role="tab" class="tab" data-mtab="translators" aria-selected="false">Tradutores</button>
-      </div>
-      <p id="models-error" class="form-error" hidden></p>
-
-      <section data-mpanel="local">
-        <p id="ollama-line" class="muted small"></p>
-        <p><button type="button" id="btn-ollama-start" hidden>Iniciar o Ollama</button></p>
-        <div id="pull-box" class="pull-box" hidden>
-          <div class="pull-head">
-            <span id="pull-title"></span>
-            <button type="button" class="small-btn" id="btn-pull-cancel">Cancelar</button>
-          </div>
-          <div class="progress"><div id="pull-bar"></div></div>
-          <p id="pull-status" class="muted small"></p>
-        </div>
-        <h3>Instalados</h3>
-        <ul id="models-installed" class="model-list"></ul>
-        <h3>Para baixar</h3>
-        <ul id="models-catalog" class="model-list"></ul>
-        <details class="custom-pull">
-          <summary>Outro modelo</summary>
-          <label>Nome na biblioteca do Ollama ou <code>hf.co/usuário/repositório:quantização</code>
-            <input id="custom-source" spellcheck="false" autocomplete="off" placeholder="hf.co/mradermacher/Qwen3-1.7B-Base-GGUF:Q8_0">
-          </label>
-          <label>Apelido <small>opcional, nome curto para usar no jogo</small>
-            <input id="custom-alias" spellcheck="false" autocomplete="off" placeholder="qwen3-base">
-          </label>
-          <button type="button" id="btn-custom-pull">Baixar</button>
-        </details>
-        <p class="muted small">Os modelos ficam na pasta do Ollama (<code>%USERPROFILE%\.ollama\models</code>). Prefira modelos <strong>base</strong>: modelos de chat escapam para respostas de assistente.</p>
-      </section>
-
-      <section data-mpanel="providers" hidden>
-        <p class="muted small">As chaves ficam criptografadas para o seu usuário do Windows, na pasta de dados do jogo. Elas nunca vão para os saves nem para a exportação. OpenAI e Claude cobram por uso: cada turno manda até o limite do prompt (6000 tokens no preset de API).</p>
-        <div id="providers-list"></div>
-      </section>
-
-      <section data-mpanel="translators" hidden>
-        <p class="muted small">O tradutor local roda na CPU, sem internet depois de baixado: uns 70 MB para cada sentido. Para usar um modelo de IA como tradutor, escolha "Modelo de IA" em Configurações → Tradução.</p>
-        <ul id="translator-list" class="model-list"></ul>
-        <div id="translator-box" class="pull-box" hidden>
-          <div class="pull-head"><span id="translator-title">Baixando os tradutores</span></div>
-          <div class="progress"><div id="translator-bar"></div></div>
-          <p id="translator-status" class="muted small"></p>
-        </div>
-        <p class="inline-row">
-          <button type="button" id="btn-translators-download">Baixar tradutores</button>
-          <button type="button" id="btn-translators-remove">Remover</button>
-        </p>
-        <p id="translator-credit" class="muted small"></p>
-      </section>
-
-      <div class="dialog-actions">
-        <button type="button" data-close>Fechar</button>
-      </div>
-    </div>
-  </dialog>
 
   <script src="/static/app.js"></script>
 </body>

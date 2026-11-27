@@ -21,6 +21,13 @@ const state = {
   defaultModel: "aidungeon",
   presets: [],
   translators: null,
+  // Tradução sob demanda (clicar num trecho)
+  passages: new Map(), // chave → { node, text } dos trechos em inglês na tela
+  passageOriginal: new Set(), // chaves que o jogador pediu para ver no original
+  passageCache: { storyId: null, entries: {} }, // traduções feitas nesta sessão
+  bubbleKey: null,
+  passageBusy: false,
+  passageBatch: null,
 };
 
 const STORY_KEY = "aidc.storyId";
@@ -125,7 +132,12 @@ function languagePatch(mode, backend, model) {
   return { prompt: { language: "en" }, translation };
 }
 
-function languageHint(mode) {
+function languageHint(mode, settings) {
+  const tr = settings?.translation || {};
+  if (mode === "llm" && /translategemma/i.test(tr.model || "")) {
+    return "Você escreve em português e o Argos leva para o inglês. O TranslateGemma traduz só a narração, "
+      + "em tempo real (na CPU; um parágrafo leva cerca de 1 minuto) — dá para jogar enquanto ele traduz.";
+  }
   if (mode === "direct_pt") return "Você escreve em português e o modelo narra em português, sem tradução. Os trechos anteriores mantêm o idioma original.";
   if (mode === "en") return "As próximas ações e respostas usam inglês. Os trechos anteriores mantêm o idioma original.";
   return "Você escreve e lê em português. O tradutor converte as novas ações para inglês e traduz os trechos em inglês para a tela.";
@@ -161,7 +173,14 @@ function setBusy(busy) {
   const hasStory = Boolean(state.story && state.story.id);
   const hasTurns = hasStory && state.story.turns.length > 0;
   for (const id of ["btn-new", "btn-empty-new", "btn-load", "btn-models"]) $(id).disabled = busy;
-  for (const id of ["btn-send", "btn-continue", "btn-memory", "btn-edit", "btn-preview"]) $(id).disabled = busy || !hasStory;
+  for (const id of ["btn-continue", "btn-memory", "btn-edit", "btn-preview"]) $(id).disabled = busy || !hasStory;
+  // Durante a geração, Enviar vira Parar.
+  const send = $("btn-send");
+  send.classList.toggle("stop", busy);
+  send.textContent = busy ? (state.stopping ? "Parando…" : "Parar") : "Enviar";
+  send.title = busy ? "Interrompe o modelo. Pensando: nada é salvo. Narrando: fica o trecho já escrito." : "";
+  send.disabled = busy ? Boolean(state.stopping) : !hasStory;
+  if (!busy) state.stopping = false;
   $("btn-retry").disabled = busy || !hasTurns;
   $("btn-undo").disabled = busy || !hasTurns;
   input.disabled = busy || !hasStory;
@@ -169,7 +188,119 @@ function setBusy(busy) {
   $("quick-model").disabled = busy || !hasStory;
   $("quick-translation").disabled = busy || !hasStory;
   document.querySelectorAll(".mode").forEach((b) => (b.disabled = busy));
-  if (busy) scrollToEnd(true);
+  if (busy) {
+    state.reasoningView = "live"; // a nova geração aparece ao vivo no painel
+    // um parágrafo traduzido pelo balão volta ao original enquanto recebe a prévia
+    if (state.story && storyEl.querySelector("p.translated")) renderStory();
+    startLivePoll();
+    scrollToEnd(true);
+  } else {
+    clearLiveStory();
+    if (state.passagesHeld) renderStory(); // a geração falhou: devolve as traduções
+  }
+  renderReasoning();
+}
+
+// ---- narração ao vivo na história ----------------------------------------------
+// Enquanto o modelo escreve, a ação e a narração em andamento aparecem na própria
+// história, no ritmo da geração (o raciocínio fica só no painel). É uma prévia:
+// ao terminar, a história é redesenhada com o texto final, já pós-processado.
+
+state.liveSpan = null;
+const LIVE_WORD_START = /^[\w"'“‘(]/;
+
+function joinLive(text, piece) {
+  if (!text || !piece || /\s$/.test(text) || /^\s/.test(piece)) return text + piece;
+  return LIVE_WORD_START.test(piece) ? `${text} ${piece}` : text + piece;
+}
+
+// Texto da tentativa em andamento (mais as continuações automáticas dela).
+function liveNarration(live) {
+  const attempts = live.attempts;
+  let start = -1;
+  for (let i = attempts.length - 1; i >= 0; i--) {
+    if (attempts[i].label.startsWith("tentativa")) { start = i; break; }
+  }
+  if (start < 0) return { text: "", thinking: false, retry: false };
+  let text = "";
+  for (const a of attempts.slice(start)) text = joinLive(text, a.content);
+  text = text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").replace(/^\s+/, "");
+  const last = attempts[attempts.length - 1];
+  return { text, thinking: Boolean(last.thinking) && !last.content, retry: start > 0 };
+}
+
+function clearLiveStory() {
+  const ghost = $("live-ghost");
+  ghost.replaceChildren();
+  ghost.hidden = true;
+  if (state.liveSpan) state.liveSpan.remove();
+  state.liveSpan = null;
+  storyEl.querySelectorAll(".regenerating").forEach((n) => n.classList.remove("regenerating"));
+}
+
+function renderLiveStory() {
+  const live = liveForStory();
+  if (!state.busy || !live || !live.active || !live.action) {
+    if (!state.busy) clearLiveStory();
+    return;
+  }
+  const { text, thinking, retry } = liveNarration(live);
+  const action = live.action;
+  const ghost = $("live-ghost");
+  const translated = translationOn() && state.display && !$("show-original").checked;
+  ghost.replaceChildren();
+
+  // Tentar de novo: o resultado antigo some enquanto o novo é escrito.
+  let inlineTarget = null;
+  const turns = state.story.turns || [];
+  if (action.replace && turns.length) {
+    const lastTurn = turns[turns.length - 1];
+    const lastId = lastTurn.id;
+    if (translated) {
+      // Com tradução, um parágrafo junta vários turnos (abertura, Continuar...): só
+      // some se for só deste turno; senão fica, e só o seletor de versões some.
+      const unit = [...storyEl.querySelectorAll(":scope > p.narr")]
+        .find((n) => (n.dataset.turns || "").split(" ").includes(lastId));
+      if (unit && unit.dataset.turns === lastId && lastTurn.mode !== "story") unit.classList.add("regenerating");
+      else if (unit) unit.querySelectorAll(`[data-versions-of="${lastId}"]`).forEach((n) => n.classList.add("regenerating"));
+    } else {
+      // Some só a resposta (e o baseline dela); a ação e o texto Story do jogador ficam.
+      const old = [...storyEl.querySelectorAll(`[data-turn="${lastId}"], [data-versions-of="${lastId}"], [data-baseline-of="${lastId}"]`)]
+        .filter((n) => !n.classList.contains("act") && !n.classList.contains("user-story"));
+      old.forEach((n) => n.classList.add("regenerating"));
+      const span = old.find((n) => n.tagName === "SPAN");
+      if (span) inlineTarget = span.parentElement;
+    }
+  } else if (!translated && (action.mode === "continue" || action.mode === "start")) {
+    // Continuar e abertura seguem no mesmo parágrafo, como na história final:
+    // só se o último elemento for esse parágrafo (um baseline no meio abre outro).
+    const lastEl = storyEl.lastElementChild;
+    inlineTarget = lastEl && lastEl.matches("p.narr") ? lastEl : null;
+  }
+
+  if (!action.replace && (action.mode === "do" || action.mode === "say") && action.text.trim()) {
+    ghost.append(el("p", "act", action.text.trim()));
+  }
+  let host = inlineTarget;
+  if (!host) {
+    host = el("p", "narr");
+    if (!action.replace && action.mode === "story" && action.text.trim()) {
+      host.append(el("span", "user-story", action.text.replace(/^\n/, "")));
+    }
+    ghost.append(host);
+  }
+  if (!state.liveSpan) state.liveSpan = el("span", "gen live");
+  if (state.liveSpan.parentElement !== host) host.append(state.liveSpan);
+  // No mesmo parágrafo, separa do texto anterior como a história final faz.
+  const previous = host === inlineTarget ? [...host.childNodes].filter((n) => n !== state.liveSpan && !n.classList?.contains("regenerating")).map((n) => n.textContent).join("") : "";
+  state.liveSpan.textContent = previous && !/\s$/.test(previous) && LIVE_WORD_START.test(text) ? ` ${text}` : text;
+
+  const note = thinking ? "o modelo está pensando… (o raciocínio aparece no painel Raciocínio)"
+    : retry && !text ? "a tentativa anterior foi rejeitada; gerando de novo…"
+      : translated ? "prévia em inglês; a tradução aparece quando a narração terminar" : "";
+  if (note) ghost.append(el("p", "live-note", note));
+  ghost.hidden = !ghost.childNodes.length;
+  scrollToEnd();
 }
 
 function scrollToEnd(force = false) {
@@ -182,7 +313,11 @@ function scrollToEnd(force = false) {
 
 function renderStory() {
   const story = state.story;
+  if (state.liveSpan) state.liveSpan.remove(); // volta no próximo renderLiveStory
   storyEl.replaceChildren();
+  queueMicrotask(renderLiveStory); // a narração em andamento sobrevive a um redesenho
+  state.passages = new Map();
+  queueMicrotask(syncPassageBubble); // o balão segue o trecho redesenhado (ou fecha)
   $("empty").hidden = Boolean(story);
   $("story-title").textContent = story ? story.title : "";
   document.title = story ? `${story.title} · AI Dungeon Classic` : "AI Dungeon Classic";
@@ -190,7 +325,7 @@ function renderStory() {
   input.placeholder = PLACEHOLDERS[inputLanguage()][state.mode];
   $("story-language").hidden = !story;
   if (!story) return;
-  $("story-language").textContent = languageHint(languageMode(story.settings));
+  $("story-language").textContent = languageHint(languageMode(story.settings), story.settings);
   if (translationOn() && state.display && !$("show-original").checked) {
     renderTranslated();
     return;
@@ -248,17 +383,278 @@ function renderStory() {
       // start e continue: o texto segue no mesmo parágrafo
       (block || newBlock()).append(gen(turn, turn.result));
     }
+    if (hasVersions(turn)) block.append(versionControl(turn));
     baseline(turn);
   }
   state.lastTurnIds = fresh;
+  decoratePassages();
+}
+
+// ---- versões de um turno (Tentar de novo guarda todas as respostas) -------------
+
+function hasVersions(turn) {
+  return Array.isArray(turn.versions) && turn.versions.length > 1;
+}
+
+function versionControl(turn) {
+  const total = turn.versions.length;
+  const index = Math.min(Math.max(turn.active_version || 0, 0), total - 1);
+  const box = el("span", "versions");
+  box.dataset.versionsOf = turn.id;
+  box.title = "Respostas geradas para este turno. Tentar de novo guarda todas; a escolhida é a que entra no contexto.";
+  const button = (label, target, hint) => {
+    const b = el("button", "ver-btn", label);
+    b.type = "button";
+    b.title = hint;
+    b.disabled = target < 0 || target >= total || state.busy;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation(); // não abre a tradução nem a edição do trecho
+      selectVersion(turn.id, target);
+    });
+    return b;
+  };
+  box.append(button("‹", index - 1, "Resposta anterior"), el("span", "ver-count", `${index + 1}/${total}`),
+    button("›", index + 1, "Próxima resposta"));
+  box.addEventListener("click", (e) => e.stopPropagation());
+  return box;
+}
+
+async function selectVersion(turnId, index) {
+  if (state.busy || !state.story || !state.story.id) return;
+  if ($("edit-dialog").open && state.editTarget && state.editTarget.turnId === turnId) {
+    // o formulário de edição mostra a versão atual deste turno: fecha antes de trocar
+    if (!canLeave("right", null)) return;
+    closeView("edit-dialog");
+  }
+  try {
+    await mutate(() => api("PUT", `/api/stories/${state.story.id}/turns/${turnId}/version`, { index }));
+  } catch { /* aviso já exibido */ }
 }
 
 function baselineBox(turn) {
   const b = turn.baseline;
   const box = el("div", b.error ? "baseline error" : "baseline");
+  box.dataset.baselineOf = turn.id;
   const meta = b.error ? "raw baseline · erro" : `raw baseline · saída bruta da mesma geração · seed ${b.seed}`;
   box.append(el("span", "baseline-label", meta), el("p", "baseline-text", b.error || b.text));
   return box;
+}
+
+// ---- tradução sob demanda: clicar num trecho --------------------------------
+// Como o "Traduzir" do Chrome: só muda o que aparece na tela. O texto original
+// continua sendo o que o modelo recebe.
+
+const PASSAGE_TRANSLATOR_KEY = "aidc.passageTranslator";
+
+// Mesma chave de passage_key (app/translation/display.py): FNV-1a 32 bits + bytes.
+function passageKey(text) {
+  const bytes = new TextEncoder().encode(text.trim());
+  let h = 0x811c9dc5;
+  for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return `${bytes.length}-${h.toString(16).padStart(8, "0")}`;
+}
+
+function passageMap() {
+  const story = state.story;
+  if (!story) return {};
+  if (state.passageCache.storyId !== story.id) state.passageCache = { storyId: story.id, entries: {} };
+  // As traduções desta sessão valem mesmo se um payload antigo chegar depois.
+  return { ...(story.passage_translations || {}), ...state.passageCache.entries };
+}
+
+function passageLanguage(node) {
+  const langs = [node.lang, ...[...node.querySelectorAll("[lang]")].map((n) => n.lang)].filter(Boolean);
+  return langs.length && langs.every((l) => l === "pt") ? "pt" : "en";
+}
+
+// Durante uma geração, o parágrafo que recebe a narração ao vivo (o último, e o
+// do turno refeito no Tentar de novo) fica no original: a prévia em inglês entra
+// nele. A tradução volta quando a página redesenha depois da geração.
+function paragraphsInPlay() {
+  if (!state.busy || !state.story) return new Set();
+  const turns = state.story.turns || [];
+  const held = new Set();
+  const lastEl = storyEl.lastElementChild;
+  if (lastEl && lastEl.matches("p.narr")) held.add(lastEl);
+  if (turns.length) {
+    storyEl.querySelectorAll(`[data-turn="${turns[turns.length - 1].id}"]`).forEach((n) => held.add(n.closest("p")));
+  }
+  return held;
+}
+
+function decoratePassages() {
+  const map = passageMap();
+  const held = paragraphsInPlay();
+  state.passagesHeld = false;
+  for (const node of storyEl.querySelectorAll(":scope > p.narr, :scope > p.act")) {
+    // O seletor de versões ‹ 1/3 › não faz parte do texto do trecho.
+    const controls = [...node.querySelectorAll(".versions")];
+    const text = [...node.childNodes].filter((n) => !controls.includes(n)).map((n) => n.textContent).join("").trim();
+    if (!text || passageLanguage(node) === "pt") continue;
+    const key = passageKey(text);
+    node.dataset.passage = key;
+    state.passages.set(key, { node, text });
+    const translatable = map[key] && !state.editing && !state.passageOriginal.has(key);
+    if (translatable && held.has(node)) state.passagesHeld = true;
+    if (translatable && !held.has(node)) {
+      node.classList.add("translated");
+      node.replaceChildren(el("span", node.classList.contains("act") ? "" : "gen", map[key].text), ...controls);
+      node.title = `Traduzido por ${map[key].translator}. Clique para ver o original ou trocar o tradutor.`;
+    } else if (!state.editing) {
+      node.title = "Clique para traduzir este trecho";
+    }
+  }
+}
+
+function passageTranslators(select) {
+  const argosReady = !state.translators || state.translators.installed;
+  groupOptions(select, modelGroups((b) => CHAT_CAPABLE.has(b.id), "llm|", ""),
+    [["argos", argosReady ? "Argos (local)" : "Argos — baixe em Modelos → Tradutores"]]);
+  const tr = state.story?.settings?.translation || {};
+  const fallback = tr.engine === "llm" && tr.model ? `llm|${tr.backend}|${tr.model}`
+    : (argosReady ? "argos" : `llm|${state.story.backend}|${state.story.model}`);
+  selectValue(select, localStorage.getItem(PASSAGE_TRANSLATOR_KEY) || fallback);
+}
+
+function bubbleStatus(text, kind = "") {
+  const status = $("tr-bubble-status");
+  status.textContent = text || "";
+  status.className = `tr-bubble-status ${kind}`;
+  status.hidden = !text;
+}
+
+function updatePassageBubble() {
+  const entry = passageMap()[state.bubbleKey];
+  const shown = entry && !state.passageOriginal.has(state.bubbleKey);
+  $("tr-bubble-title").textContent = entry ? `Traduzido por ${entry.translator}` : "Traduzir para português";
+  $("tr-bubble-go").textContent = entry ? "Traduzir de novo" : "Traduzir";
+  $("tr-bubble-toggle").hidden = !entry;
+  $("tr-bubble-toggle").textContent = shown ? "Mostrar original" : "Mostrar tradução";
+  $("tr-bubble-all").textContent = state.passageBatch ? "Parar" : "Traduzir todos";
+  for (const id of ["tr-bubble-go", "tr-bubble-toggle", "tr-bubble-translator"]) $(id).disabled = state.passageBusy;
+}
+
+function placePassageBubble(x, y) {
+  const bubble = $("tr-bubble");
+  const box = bubble.getBoundingClientRect();
+  let top = y + 14;
+  if (top + box.height > window.innerHeight - 8) top = Math.max(8, y - box.height - 14);
+  const left = Math.min(Math.max(8, x - 40), window.innerWidth - box.width - 8);
+  bubble.style.top = `${top}px`;
+  bubble.style.left = `${left}px`;
+}
+
+function openPassageBubble(node, x, y) {
+  state.bubbleKey = node.dataset.passage;
+  storyEl.querySelectorAll(".passage-active").forEach((n) => n.classList.remove("passage-active"));
+  node.classList.add("passage-active");
+  passageTranslators($("tr-bubble-translator"));
+  if (!state.passageBusy && !state.passageBatch) bubbleStatus("");
+  updatePassageBubble();
+  $("tr-bubble").hidden = false;
+  placePassageBubble(x, y);
+}
+
+function closePassageBubble() {
+  $("tr-bubble").hidden = true;
+  state.bubbleKey = null;
+  storyEl.querySelectorAll(".passage-active").forEach((n) => n.classList.remove("passage-active"));
+}
+
+function syncPassageBubble() {
+  if ($("tr-bubble").hidden) return;
+  const passage = state.passages.get(state.bubbleKey);
+  if (!passage) {
+    if (!state.passageBatch) closePassageBubble();
+    return;
+  }
+  passage.node.classList.add("passage-active");
+  updatePassageBubble();
+}
+
+async function translatePassage(key) {
+  const passage = state.passages.get(key);
+  if (!passage || !state.story) return;
+  const value = $("tr-bubble-translator").value;
+  localStorage.setItem(PASSAGE_TRANSLATOR_KEY, value);
+  const [engine, backend, ...rest] = value.split("|");
+  const body = { text: passage.text, tgt: "pt", engine: engine === "llm" ? "llm" : "argos" };
+  if (engine === "llm") Object.assign(body, { backend, model: rest.join("|") });
+  passage.node.classList.add("loading");
+  state.passagesInFlight += 1;
+  startTranslationPoll(); // o português aparece no parágrafo enquanto é escrito
+  try {
+    const out = await api("POST", `/api/stories/${state.story.id}/passages/translate`, body);
+    passageMap(); // garante o cache desta aventura
+    state.passageCache.entries[out.key] = { text: out.text, translator: out.translator, tgt: out.tgt };
+    state.passageOriginal.delete(out.key);
+  } finally {
+    passage.node.classList.remove("loading");
+    state.passagesInFlight = Math.max(0, state.passagesInFlight - 1);
+    stopTranslationPoll();
+  }
+}
+
+async function onPassageTranslate() {
+  const key = state.bubbleKey;
+  if (!key || state.passageBusy) return;
+  state.passageBusy = true;
+  bubbleStatus("Traduzindo…");
+  updatePassageBubble();
+  try {
+    await translatePassage(key);
+    bubbleStatus("");
+  } catch (err) {
+    bubbleStatus(err.message, "error");
+  } finally {
+    state.passageBusy = false;
+    renderStory();
+  }
+}
+
+function onPassageToggle() {
+  const key = state.bubbleKey;
+  if (!key) return;
+  if (state.passageOriginal.has(key)) state.passageOriginal.delete(key);
+  else state.passageOriginal.add(key);
+  renderStory();
+}
+
+async function onPassageTranslateAll() {
+  if (state.passageBatch) {
+    state.passageBatch.stop = true;
+    return;
+  }
+  state.passageOriginal.clear(); // "traduzir a página": tudo volta a aparecer traduzido
+  const map = passageMap();
+  const todo = [...state.passages.keys()].filter((k) => !map[k]);
+  if (!todo.length) {
+    bubbleStatus("Todos os trechos em inglês já estão traduzidos.");
+    renderStory();
+    return;
+  }
+  const batch = { stop: false };
+  state.passageBatch = batch;
+  state.passageBusy = true;
+  updatePassageBubble();
+  try {
+    for (const [i, key] of todo.entries()) {
+      if (batch.stop) {
+        bubbleStatus(`Parado: ${i} de ${todo.length} trechos traduzidos.`);
+        break;
+      }
+      bubbleStatus(`Traduzindo ${i + 1} de ${todo.length}…`);
+      await translatePassage(key);
+      renderStory();
+    }
+    if (!batch.stop) bubbleStatus(`${todo.length} trecho(s) traduzido(s).`);
+  } catch (err) {
+    bubbleStatus(err.message, "error");
+  } finally {
+    state.passageBatch = null;
+    state.passageBusy = false;
+    renderStory();
+  }
 }
 
 // Com tradução: os blocos vêm prontos do servidor (parágrafos inteiros traduzidos).
@@ -278,13 +674,18 @@ function renderTranslated() {
     node.append(span);
     if (last === "opening") node.dataset.edit = "opening";
     else node.dataset.turn = last;
+    node.dataset.turns = ids.join(" "); // todos os turnos deste parágrafo (narração ao vivo)
     if (unit.pt == null) node.classList.add("pending");
+    if (unit.key) node.dataset.unitKey = unit.key; // a tradução em andamento aparece aqui
     if (ids.some((id) => byId[id] && byId[id].edited)) node.classList.add("is-edited");
     node.title = unit.en; // passe o mouse para ver o original
     for (const id of ids) {
       if (id === "opening") continue;
       fresh.add(id);
       if (known.size && !known.has(id) && unit.kind !== "act") span.classList.add("fresh");
+    }
+    if (unit.kind !== "act") {
+      for (const id of ids) if (byId[id] && hasVersions(byId[id])) node.append(versionControl(byId[id]));
     }
     storyEl.append(node);
     if ($("raw-baseline").checked && unit.kind !== "act") {
@@ -295,24 +696,101 @@ function renderTranslated() {
   if (pending) ensureTranslations();
 }
 
+// Traduz os blocos pendentes. Roda também durante uma geração: com o TranslateGemma
+// (lento, na CPU) a narração é traduzida depois da jogada, e o português aparece
+// sendo escrito no parágrafo (GET /api/translate-live).
 async function ensureTranslations() {
-  if (state.translating || state.busy || !state.story || !state.story.id) return;
+  if (state.translating || !state.story || !state.story.id) return;
+  const storyId = state.story.id;
+  const pendingKeys = () => new Set((state.display || []).filter((u) => u.pt == null).map((u) => u.key));
+  const before = pendingKeys();
   state.translating = true;
-  showNotice("Traduzindo a história…");
+  startTranslationPoll();
+  let again = false;
+  let retryLater = false;
   try {
-    const data = await api("POST", `/api/stories/${state.story.id}/translate`);
-    applyPayload(data);
+    // O servidor traduz o bloco mais novo que falta e grava; a página pede o próximo.
+    const data = await api("POST", `/api/stories/${storyId}/translate`);
+    if (state.story && state.story.id === storyId) {
+      // Só as traduções: não mexe no relatório da última geração, no formulário de
+      // Configurações nem na rolagem (isto roda sozinho, depois de cada jogada).
+      state.story.translations = data.story.translations;
+      if (data.display) state.display = data.display;
+      renderStory();
+      const after = pendingKeys();
+      again = !data.error && [...before].some((k) => !after.has(k)); // avançou: pede o próximo bloco
+    }
     if (data.error) showNotice(data.error, "warn");
-    else hideNotice();
   } catch (err) {
-    showNotice(err.message, "error");
+    // 409: outra tradução (de outra aba ou de antes de recarregar) ainda roda.
+    if (err.status === 409) retryLater = true;
+    else showNotice(err.message, "error");
   } finally {
     state.translating = false;
+    if (!retryLater) stopTranslationPoll();
+    const pending = Boolean(state.story && state.story.id && state.display && state.display.some((u) => u.pt == null));
+    // continua pelo próximo bloco; ou começa a aventura que entrou no lugar
+    if (pending && (again || state.story.id !== storyId)) setTimeout(ensureTranslations, 0);
+    else if (pending && retryLater) setTimeout(ensureTranslations, 3000);
   }
 }
 
+// ---- tradução em andamento (texto parcial) ---------------------------------------
+
+let translationPoll = null;
+let translationPollBusy = false;
+state.translationVersion = -1;
+
+function startTranslationPoll() {
+  if (translationPoll) return;
+  translationPoll = setInterval(pollTranslation, 400);
+}
+
+state.passagesInFlight = 0; // traduções de trecho (balão) em andamento
+
+function stopTranslationPoll() {
+  // A consulta serve à tradução da história e às do balão: só para quando nenhuma roda.
+  if (state.translating || state.passagesInFlight > 0) return;
+  clearInterval(translationPoll);
+  translationPoll = null;
+  storyEl.querySelectorAll(".translating").forEach((n) => n.classList.remove("translating"));
+}
+
+async function pollTranslation() {
+  if (translationPollBusy) return;
+  translationPollBusy = true;
+  try {
+    const d = await api("GET", `/api/translate-live?v=${state.translationVersion}`);
+    if (!d.unchanged) {
+      state.translationVersion = d.version;
+      for (const s of d.streams || []) {
+        if (s.text && state.story && s.story_id === state.story.id) showTranslationProgress(s.key, s.text);
+      }
+    }
+  } catch { /* tenta de novo na próxima */ } finally {
+    translationPollBusy = false;
+  }
+}
+
+// Mostra o português parcial no parágrafo que está sendo traduzido.
+function showTranslationProgress(key, text) {
+  const node = storyEl.querySelector(`[data-unit-key="${key}"]`) || storyEl.querySelector(`[data-passage="${key}"]`);
+  if (!node) return;
+  let span = node.querySelector(":scope > .tr-progress");
+  if (!span) {
+    const controls = [...node.querySelectorAll(":scope > .versions")];
+    span = el("span", "gen tr-progress");
+    node.replaceChildren(span, ...controls);
+  }
+  node.classList.add("translating");
+  span.textContent = text.replace(/^\s+/, "");
+}
+
 function applyPayload(data) {
+  const previousId = state.story && state.story.id;
   state.story = data.story;
+  // Memória e Editar pertencem a uma aventura: não podem salvar na próxima.
+  if (previousId !== (state.story && state.story.id)) closeStoryForms();
   state.display = data.display || null;
   state.lastReport = data.report || null;
   if (state.story && state.story.id) localStorage.setItem(STORY_KEY, state.story.id);
@@ -369,6 +847,25 @@ async function generate(kind) {
   input.focus();
 }
 
+// Botão Parar: o servidor interrompe a geração; a resposta da jogada chega em
+// seguida (com o trecho já narrado, ou sem turno novo se o modelo só pensava).
+async function stopGeneration() {
+  if (!state.busy || state.stopping) return;
+  state.stopping = true;
+  setBusy(true);
+  try {
+    const r = await api("POST", "/api/stop");
+    if (!r || !r.stopping) { // nada rodando no servidor: o botão volta a ser Parar
+      state.stopping = false;
+      setBusy(state.busy);
+    }
+  } catch (err) {
+    state.stopping = false;
+    setBusy(state.busy);
+    showNotice(err.message, "error");
+  }
+}
+
 async function undo() {
   if (!state.story) return;
   try {
@@ -398,6 +895,8 @@ function toggleEditing(force) {
   state.editing = force !== undefined ? force : !state.editing;
   $("btn-edit").setAttribute("aria-pressed", String(state.editing));
   storyEl.classList.toggle("editing", state.editing);
+  closePassageBubble();
+  renderStory(); // a edição mostra sempre o texto original
   if (state.editing) showNotice("Modo de edição: clique num trecho da história para alterá-lo.");
   else hideNotice();
 }
@@ -411,6 +910,7 @@ function displayTextFor(turnId) {
 function openEditDialog(key) {
   const story = state.story;
   if (!story || state.busy) return;
+  if (!canLeave("right", "edit-dialog")) return; // outro trecho com texto não salvo aberto
   const form = $("edit-form");
   let target;
   if (key === "opening") {
@@ -449,6 +949,11 @@ function openEditDialog(key) {
       later: story.turns.length - 1 - index,
     };
   }
+  target.storyId = story.id;
+  // a versão (Tentar de novo) que o formulário mostra: salvar só vale para ela
+  const shown = story.turns.find((t) => t.id === target.turnId);
+  target.version = shown ? shown.active_version || 0 : 0;
+  delete form.dataset.dirty;
   state.editTarget = target;
 
   $("edit-title").textContent = target.title;
@@ -468,7 +973,7 @@ function openEditDialog(key) {
   $("edit-after-legend").textContent = `${target.later} turno(s) depois deste`;
   form.elements.after.value = "keep";
   $("edit-error").hidden = true;
-  $("edit-dialog").showModal();
+  showView("edit-dialog");
   const first = target.kind === "turn" && !target.hasAction ? form.elements.result : form.elements.action;
   first.focus();
 }
@@ -477,6 +982,22 @@ async function saveEdit(event) {
   event.preventDefault();
   const form = $("edit-form");
   const target = state.editTarget;
+  if (!target || !state.story || state.story.id !== target.storyId) {
+    closeView("edit-dialog"); // a aventura mudou desde que o formulário abriu
+    return;
+  }
+  const current = target.turnId && state.story.turns.find((t) => t.id === target.turnId);
+  if (current && (current.active_version || 0) !== target.version) {
+    // Trocou a versão com o formulário aberto: salvar gravaria por cima da outra.
+    $("edit-error").textContent = "A resposta exibida foi trocada por outra versão. Feche e abra a edição de novo.";
+    $("edit-error").hidden = false;
+    return;
+  }
+  if (state.busy) {
+    $("edit-error").textContent = "Aguarde a geração em andamento terminar para salvar.";
+    $("edit-error").hidden = false;
+    return;
+  }
   const id = state.story.id;
   const discard = target.later > 0 && form.elements.after.value === "discard";
   const action = form.elements.action.value;
@@ -491,28 +1012,28 @@ async function saveEdit(event) {
   if (target.kind === "opening") {
     if (actionChanged) steps.push(() => api("PATCH", `/api/stories/${id}`, { opening: action, language: actionLanguage, canonical: true }));
     if (target.turnId && (resultChanged || discard)) {
-      const body = { discard_after: discard };
+      const body = { discard_after: discard, version: target.version };
       if (resultChanged) Object.assign(body, { result, result_language: resultLanguage });
       steps.push(() => api("PUT", `/api/stories/${id}/turns/${target.turnId}`, body));
     }
   } else if (actionChanged || resultChanged || discard || resultPt) {
-    const body = { discard_after: discard };
+    const body = { discard_after: discard, version: target.version };
     if (resultPt) body.result_pt = resultPt;
     else if (resultChanged) Object.assign(body, { result, result_language: resultLanguage });
     if (target.hasAction && actionChanged) Object.assign(body, { action, action_language: actionLanguage });
     steps.push(() => api("PUT", `/api/stories/${id}/turns/${target.turnId}`, body));
   }
   if (!steps.length) {
-    $("edit-dialog").close();
+    closeView("edit-dialog");
     return;
   }
   try {
-    await mutate(async () => {
+    const saved = await mutate(async () => {
       let data;
       for (const step of steps) data = await step();
       return data;
     }, { okMessage: discard ? "Trecho salvo. Os turnos seguintes foram descartados." : "Trecho salvo." });
-    $("edit-dialog").close();
+    if (saved) closeView("edit-dialog");
   } catch (err) {
     $("edit-error").textContent = err.message;
     $("edit-error").hidden = false;
@@ -542,7 +1063,8 @@ async function openMemoryDialog() {
   if (!story || !story.id) return;
   const form = $("memory-form");
   const translate = translationOn();
-  const snapshot = { title: story.title || "", fields: {} };
+  delete form.dataset.dirty;
+  const snapshot = { storyId: story.id, title: story.title || "", fields: {} };
   state.memoryTarget = snapshot;
   $("memory-lang").hidden = false;
   $("memory-lang").textContent = translate
@@ -555,7 +1077,7 @@ async function openMemoryDialog() {
     form.elements[name].disabled = translate;
     form.elements[`${name}_language`].disabled = translate;
   }
-  $("memory-dialog").showModal();
+  showView("memory-dialog");
   form.elements.memory.focus();
   showTokenInfo($("memory-tokens"));
   const submit = form.querySelector('[type="submit"]');
@@ -617,12 +1139,20 @@ async function saveMemory(event) {
   const form = $("memory-form");
   const snapshot = state.memoryTarget;
   if (!snapshot || !snapshot.fields.memory || !snapshot.fields.context) return;
+  if (!state.story || state.story.id !== snapshot.storyId) {
+    closeView("memory-dialog"); // a aventura mudou desde que o formulário abriu
+    return;
+  }
+  if (state.busy) {
+    showNotice("Aguarde a geração em andamento terminar para salvar a memória.", "warn");
+    return;
+  }
   const values = { title: form.elements.title.value };
   for (const name of ["memory", "context"]) values[name] = {
     text: form.elements[name].value, language: form.elements[`${name}_language`].value,
   };
   const patches = memoryPatches(snapshot, values);
-  $("memory-dialog").close();
+  closeView("memory-dialog");
   if (!patches.length) return;
   const id = state.story.id;
   try {
@@ -656,7 +1186,7 @@ async function openLoadDialog() {
     $("export-txt").href = `/api/stories/${current}/export?format=txt`;
     $("export-json").href = `/api/stories/${current}/export?format=json`;
   }
-  $("load-dialog").showModal();
+  showView("load-dialog");
   try {
     renderLoadList(await api("GET", "/api/stories"));
   } catch (err) {
@@ -698,6 +1228,7 @@ async function deleteStory(item) {
       // era a aventura aberta: abre a mais recente que sobrou (ou a tela vazia)
       localStorage.removeItem(STORY_KEY);
       state.story = null;
+      closeStoryForms();
       state.display = null;
       state.lastTurnIds = new Set();
       const latest = await api("GET", "/api/stories/latest");
@@ -720,7 +1251,7 @@ async function loadStory(id) {
   if (state.busy) return;
   try {
     const data = await api("GET", `/api/stories/${id}`);
-    $("load-dialog").close();
+    closeView("load-dialog");
     state.lastTurnIds = new Set();
     toggleEditing(false);
     applyPayload(data);
@@ -745,7 +1276,7 @@ async function importStory(event) {
   }
   try {
     const result = await api("POST", "/api/stories/import", data);
-    $("load-dialog").close();
+    closeView("load-dialog");
     state.lastTurnIds = new Set();
     toggleEditing(false);
     applyPayload(result);
@@ -969,7 +1500,7 @@ async function onQuickTranslationChange() {
     patch = languagePatch("llm", backend, rest.join("|"));
   }
   const mode = value === "off" ? "en" : value.startsWith("llm|") ? "llm" : value;
-  await saveSettings(patch, languageHint(mode));
+  await saveSettings(patch, languageHint(mode, { translation: patch.translation }));
 }
 
 function toggleLlmFields(scope) {
@@ -1281,7 +1812,7 @@ async function refreshTranslators() {
 }
 
 async function openModelsDialog(tab = "local") {
-  $("models-dialog").showModal();
+  showView("models-dialog");
   if (!state.presets.length) await loadMeta();
   selectModelsTab(tab);
 }
@@ -1407,7 +1938,7 @@ function updateTranslationHint() {
 
 async function openNewDialog() {
   $("new-error").hidden = true;
-  $("new-dialog").showModal();
+  showView("new-dialog");
   await loadMeta(); // atualiza as listas de modelos a cada abertura
   refreshTranslatorState();
   const form = $("new-form");
@@ -1455,6 +1986,11 @@ function newStoryBody(raw) {
 async function startNewStory(event) {
   event.preventDefault();
   const form = $("new-form");
+  if (state.busy) {
+    $("new-error").textContent = "Aguarde a geração em andamento terminar.";
+    $("new-error").hidden = false;
+    return;
+  }
   const raw = Object.fromEntries(new FormData(form).entries());
   if (!raw.context.trim() && !raw.opening.trim()) {
     $("new-error").textContent = "Escreva o contexto permanente ou a abertura.";
@@ -1473,7 +2009,7 @@ async function startNewStory(event) {
     return;
   }
   const body = newStoryBody(raw);
-  $("new-dialog").close();
+  closeView("new-dialog");
   hideNotice();
   toggleEditing(false);
   const previous = state.story;
@@ -1483,6 +2019,7 @@ async function startNewStory(event) {
     settings: { prompt: { language: body.narration_language }, translation: { enabled: body.translate, engine: body.translation_engine } } };
   state.display = null;
   state.lastTurnIds = new Set();
+  closeStoryForms();
   renderStory();
   setBusy(true);
   try {
@@ -1662,29 +2199,268 @@ async function showPreview() {
   }
 }
 
-function toggleDebug(force) {
-  const panel = $("debug");
-  const open = force !== undefined ? force : panel.hidden;
-  panel.hidden = !open;
-  $("btn-debug").setAttribute("aria-pressed", String(open));
-  if (open) toggleContext(false); // um painel lateral por vez
+// ---- painéis laterais ---------------------------------------------------------
+// Dois painéis sempre visíveis (em telas estreitas viram camadas abertas pelos
+// botões). Cada botão do topo escolhe o que um dos painéis mostra; ao fechar um
+// formulário, o painel volta ao conteúdo padrão (Raciocínio / Contexto).
+
+const PANELS = {
+  left: { el: "left-panel", home: "reasoning-panel", views: ["reasoning-panel", "new-dialog", "load-dialog"] },
+  right: { el: "right-panel", home: "context-panel", views: ["context-panel", "debug", "memory-dialog", "models-dialog", "edit-dialog"] },
+};
+const VIEW_BUTTONS = {
+  "reasoning-panel": "btn-reasoning", "new-dialog": "btn-new", "load-dialog": "btn-load",
+  "context-panel": "btn-context", "debug": "btn-debug", "memory-dialog": "btn-memory", "models-dialog": "btn-models",
+};
+const narrowScreen = window.matchMedia("(max-width: 1100px)");
+state.panelView = { left: PANELS.left.home, right: PANELS.right.home };
+
+function sideOf(view) {
+  return PANELS.left.views.includes(view) ? "left" : "right";
 }
 
-// ---- painel Contexto ----------------------------------------------------------
+function isShowing(view) {
+  const side = sideOf(view);
+  return state.panelView[side] === view && (!narrowScreen.matches || $(PANELS[side].el).classList.contains("open"));
+}
 
-const CONTEXT_KEY = "aidc.contextOpen";
+function updatePanelButtons() {
+  for (const [view, button] of Object.entries(VIEW_BUTTONS)) $(button).setAttribute("aria-pressed", String(isShowing(view)));
+}
 
-function toggleContext(force) {
-  const panel = $("context-panel");
-  const open = force !== undefined ? force : panel.hidden;
-  panel.hidden = !open;
-  $("btn-context").setAttribute("aria-pressed", String(open));
-  if (force === undefined) localStorage.setItem(CONTEXT_KEY, open ? "1" : "0");
-  if (open) {
-    $("debug").hidden = true;
-    $("btn-debug").setAttribute("aria-pressed", "false");
+// Mostra uma vista no painel dela. Formulários (<dialog>) abrem sem cobrir a tela.
+function showView(view, { open = true } = {}) {
+  const side = sideOf(view);
+  const panel = PANELS[side];
+  const changed = state.panelView[side] !== view;
+  // Antes de fechar as outras vistas: o "close" de um formulário substituído
+  // não deve devolver o painel ao padrão por cima desta vista.
+  state.panelView[side] = view;
+  for (const other of panel.views) {
+    if (other === view) continue;
+    const node = $(other);
+    if (node.tagName === "DIALOG") {
+      if (node.open) node.close();
+    } else {
+      node.hidden = true;
+    }
+  }
+  const node = $(view);
+  if (node.tagName === "DIALOG") {
+    if (!node.open) node.show();
+  } else {
+    node.hidden = false;
+  }
+  $(panel.el).classList.toggle("open", open && narrowScreen.matches);
+  if (changed) $(panel.el).scrollTop = 0;
+  updatePanelButtons();
+  if (view === "reasoning-panel") {
+    if (state.busy) startLivePoll();
+    else pollLive(); // mostra a última geração desta sessão, se houver
+    renderReasoning();
+  } else if (view === "context-panel") {
     refreshContext();
   }
+}
+
+// Fecha uma vista: formulários fecham (e o painel volta ao padrão); nas vistas
+// fixas, volta ao padrão ou, em tela estreita, recolhe o painel.
+function closeView(view) {
+  const side = sideOf(view);
+  const node = $(view);
+  if (node.tagName === "DIALOG") {
+    node.close();
+    onPanelDialogClosed(view); // o evento "close" chega depois; o painel volta já
+  } else if (view !== PANELS[side].home) {
+    showView(PANELS[side].home, { open: false });
+  } else {
+    $(PANELS[side].el).classList.remove("open");
+    updatePanelButtons();
+  }
+}
+
+// Memória e Editar guardam texto digitado: trocar de vista ou de trecho pede confirmação.
+function canLeave(side, nextView) {
+  const current = state.panelView[side];
+  if (!["memory-dialog", "edit-dialog"].includes(current) || !$(current).open) return true;
+  const form = $(current).querySelector("form");
+  if (!form || !form.dataset.dirty) return true;
+  if (current === nextView && current !== "edit-dialog") return true;
+  return window.confirm("Descartar o que você digitou neste formulário?");
+}
+
+function toggleView(view, opener = () => showView(view)) {
+  const showing = isShowing(view);
+  if (!canLeave(sideOf(view), showing ? null : view)) return;
+  if (showing) closeView(view);
+  else opener();
+}
+
+// Fecha os formulários ligados à aventura aberta (depois que state.story já mudou).
+function closeStoryForms() {
+  for (const view of ["memory-dialog", "edit-dialog"]) if ($(view).open) closeView(view);
+}
+
+function onPanelDialogClosed(view) {
+  const form = $(view).querySelector("form");
+  if (form) delete form.dataset.dirty;
+  const side = sideOf(view);
+  if (state.panelView[side] !== view) return; // outra vista já tomou o lugar
+  $(PANELS[side].el).classList.remove("open");
+  showView(PANELS[side].home, { open: false });
+}
+
+// ---- painel Raciocínio (à esquerda) -------------------------------------------
+// Mostra o raciocínio (think) do modelo enquanto ele gera, consultando /api/live,
+// e depois o raciocínio guardado em cada turno. Nada disso entra no contexto.
+
+const LIVE_INTERVAL_MS = 350;
+let livePoll = null;
+let livePollInFlight = false; // uma consulta por vez: respostas fora de ordem não voltam o painel
+state.live = null;
+state.reasoningKey = "";
+state.liveVersion = -1;
+state.reasoningView = "live";
+
+function startLivePoll() {
+  // A história também mostra a narração ao vivo: consulta mesmo com o painel fechado.
+  if (livePoll) return;
+  livePoll = setInterval(pollLive, LIVE_INTERVAL_MS);
+  pollLive();
+}
+
+function stopLivePoll() {
+  clearInterval(livePoll);
+  livePoll = null;
+}
+
+async function pollLive() {
+  if (livePollInFlight) return;
+  livePollInFlight = true;
+  try {
+    const data = await api("GET", `/api/live?v=${state.liveVersion}`);
+    if (!data.unchanged) {
+      state.liveVersion = data.version;
+      state.live = data;
+      renderReasoning();
+      renderLiveStory();
+    }
+  } catch { /* o painel tenta de novo na próxima consulta */ } finally {
+    livePollInFlight = false;
+  }
+  if (!state.busy && !(state.live && state.live.active)) stopLivePoll();
+}
+
+function liveForStory() {
+  const live = state.live;
+  if (!live || !state.story || !live.attempts.length) return null;
+  if (live.story_id === state.story.id) return live;
+  // Aventura nova: o id só chega com a resposta, mas a geração ativa é dela
+  // (o servidor faz uma geração por vez).
+  if (state.story.id === null && state.busy && live.active) return live;
+  return null;
+}
+
+function reasoningSupport() {
+  const story = state.story;
+  if (!story || !story.settings) return "";
+  if (story.settings.prompt.mode !== "chat") return "O raciocínio só existe no formato chat (Configurações → Formato do prompt).";
+  if (story.backend !== "ollama") return "Por enquanto o raciocínio aparece só com modelos do Ollama.";
+  return "";
+}
+
+function fillReasoningView() {
+  const select = $("rs-view");
+  const options = [];
+  if (liveForStory()) options.push(["live", state.live.active ? "Geração em andamento" : "Última geração (todas as tentativas)"]);
+  // Logo depois de enviar, o servidor ainda não mandou nada: a opção "ao vivo"
+  // já existe, senão o seletor cairia num turno antigo e ficaria preso nele.
+  else if (state.busy) options.push(["live", "Geração em andamento"]);
+  const turns = state.story ? state.story.turns : [];
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].reasoning) options.push([turns[i].id, `Turno ${i} · ${MODE_LABEL[turns[i].mode] || turns[i].mode}`]);
+  }
+  if (!options.length) options.push(["", "nenhum raciocínio ainda"]);
+  fillOptions(select, options);
+  const values = options.map(([v]) => v);
+  select.value = values.includes(state.reasoningView) ? state.reasoningView : values[0];
+  state.reasoningView = select.value;
+}
+
+// Só o raciocínio: a narração aparece na história, não no painel.
+function reasoningBlock(label, thinking, note) {
+  const box = el("section", "rs-attempt");
+  box.append(el("div", "rs-label", label));
+  box.append(thinking ? el("p", "rs-thinking", thinking) : el("p", "rs-empty", "(sem raciocínio)"));
+  if (note) box.append(el("p", "rs-note", note));
+  return box;
+}
+
+function renderReasoning() {
+  if ($("reasoning-panel").hidden) return;
+  const story = state.story;
+  const settings = story?.settings?.inference || {};
+  $("rs-think").checked = Boolean(settings.think);
+  $("rs-think").disabled = state.busy || !story || Boolean(reasoningSupport());
+  $("rs-budget").value = settings.think_budget ?? 1024;
+  $("rs-budget").disabled = state.busy || !story || !settings.think;
+  const unsupported = reasoningSupport();
+  $("rs-hint").textContent = unsupported || (settings.think
+    ? "Cada turno fica mais lento: o modelo pensa antes de narrar. Passando do limite, ele narra sem raciocínio."
+    : "Desligado: o modelo narra direto. Ligue para ver como ele pensa a cena (só modelos com raciocínio).");
+  fillReasoningView();
+
+  const body = $("rs-body");
+  const scroller = body.closest(".side-panel") || body.parentElement;
+  const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
+  const live = liveForStory();
+  // Rola para o fim só quando o conteúdo mostrado muda (nova geração, nova
+  // tentativa, outro turno) ou quando o leitor já estava no fim.
+  const viewKey = `${state.reasoningView}:${live ? `${live.story_id}:${live.attempts.length}` : ""}`;
+  const changed = viewKey !== state.reasoningKey;
+  state.reasoningKey = viewKey;
+  const selection = window.getSelection ? window.getSelection() : null;
+  const selecting = selection && String(selection).length && body.contains(selection.anchorNode);
+  if (selecting && !changed) return; // não apaga o texto que o leitor está selecionando
+  const status = $("rs-status");
+  status.classList.remove("live");
+  body.replaceChildren();
+  if (state.reasoningView === "live" && !live && state.busy) {
+    status.classList.add("live");
+    status.textContent = "Aguardando o modelo…";
+  } else if (state.reasoningView === "live" && live) {
+    const last = live.attempts[live.attempts.length - 1];
+    if (live.active) {
+      status.classList.add("live");
+      status.textContent = last.content ? `Narrando na história (${last.label})…` : (last.thinking ? `Pensando (${last.label})…` : `Aguardando o modelo (${last.label})…`);
+    } else {
+      status.textContent = `${live.attempts.length} geração(ões) nesta jogada.`;
+    }
+    if (!live.attempts.some((a) => a.thinking || a.note)) {
+      body.append(el("p", "rs-empty", live.think ? "Sem raciocínio nesta geração." : "Raciocínio desligado nesta geração."));
+    } else {
+      for (const a of live.attempts) body.append(reasoningBlock(a.label, a.thinking, a.note));
+    }
+  } else {
+    const turn = story && story.turns.find((t) => t.id === state.reasoningView);
+    status.textContent = turn ? "Raciocínio guardado com o turno (não entra no contexto)." : "";
+    if (turn) body.append(reasoningBlock(`Turno ${story.turns.indexOf(turn)}`, turn.reasoning, ""));
+    else body.append(el("p", "rs-empty", settings.think ? "O raciocínio aparece aqui na próxima jogada." : "Ligue \"Pensar antes de narrar\" para ver o raciocínio."));
+  }
+  if (changed || atBottom) scroller.scrollTop = scroller.scrollHeight;
+}
+
+async function onReasoningToggle() {
+  const think = $("rs-think").checked;
+  await saveSettings({ inference: { think } }, think
+    ? "Raciocínio ligado: o modelo pensa antes de narrar e o painel mostra o raciocínio. Os turnos ficam mais lentos."
+    : "Raciocínio desligado: o modelo narra direto.");
+}
+
+async function onReasoningBudget() {
+  const value = Number($("rs-budget").value);
+  if (!Number.isFinite(value) || value < 16) return renderReasoning();
+  await saveSettings({ inference: { think_budget: Math.round(value) } }, `Limite do raciocínio: ${Math.round(value)} tokens.`);
 }
 
 async function refreshContext() {
@@ -1872,7 +2648,14 @@ async function refreshStatus() {
 function bind() {
   $("action-form").addEventListener("submit", (e) => {
     e.preventDefault();
+    if (state.busy) return; // durante a geração o botão é Parar (tratado no clique)
     generate("act");
+  });
+  $("btn-send").addEventListener("click", (e) => {
+    if (!state.busy) return; // Enviar: segue para o submit do formulário
+    e.preventDefault();
+    if (e.detail > 1) return; // o 2º clique de um duplo clique em Enviar não para a jogada
+    stopGeneration();
   });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -1888,19 +2671,44 @@ function bind() {
   document.querySelectorAll(".mode").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
   storyEl.addEventListener("click", (e) => {
-    if (!state.editing) return;
     if (window.getSelection && String(window.getSelection()).length) return; // estava selecionando texto
+    if (!state.editing) {
+      const passage = e.target.closest("[data-passage]");
+      if (passage) openPassageBubble(passage, e.clientX, e.clientY);
+      return;
+    }
     const target = e.target.closest("[data-turn], [data-edit]");
     if (target) openEditDialog(target.dataset.turn || "opening");
   });
+  $("tr-bubble-close").addEventListener("click", closePassageBubble);
+  $("tr-bubble-go").addEventListener("click", onPassageTranslate);
+  $("tr-bubble-toggle").addEventListener("click", onPassageToggle);
+  $("tr-bubble-all").addEventListener("click", onPassageTranslateAll);
+  $("tr-bubble-translator").addEventListener("change", (e) => localStorage.setItem(PASSAGE_TRANSLATOR_KEY, e.target.value));
+  document.addEventListener("click", (e) => {
+    if ($("tr-bubble").hidden || $("tr-bubble").contains(e.target) || e.target.closest("[data-passage]")) return;
+    closePassageBubble();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("tr-bubble").hidden) {
+      // Esc fecha o formulário aberto num painel (como fechava o antigo diálogo)
+      const form = document.activeElement && document.activeElement.closest(".side-panel dialog[open]");
+      if (form) form.close();
+    }
+    if (e.key === "Escape" && !$("tr-bubble").hidden) closePassageBubble();
+  });
+  // Rolagem do jogador fecha o balão (a do redesenho, depois de traduzir, não).
+  $("main").addEventListener("wheel", () => {
+    if (!$("tr-bubble").hidden && !state.passageBatch) closePassageBubble();
+  }, { passive: true });
   $("edit-form").addEventListener("submit", saveEdit);
 
-  $("btn-memory").addEventListener("click", openMemoryDialog);
+  $("btn-memory").addEventListener("click", () => toggleView("memory-dialog", openMemoryDialog));
   $("memory-form").addEventListener("submit", saveMemory);
-  $("btn-load").addEventListener("click", openLoadDialog);
+  $("btn-load").addEventListener("click", () => toggleView("load-dialog", openLoadDialog));
   $("import-file").addEventListener("change", importStory);
 
-  $("btn-models").addEventListener("click", () => openModelsDialog());
+  $("btn-models").addEventListener("click", () => toggleView("models-dialog", () => openModelsDialog()));
   document.querySelectorAll("[data-mtab]").forEach((t) => t.addEventListener("click", () => selectModelsTab(t.dataset.mtab)));
   $("btn-pull-cancel").addEventListener("click", () => api("POST", "/api/models/pull/cancel").catch((e) => modelsError(e.message)));
   $("btn-custom-pull").addEventListener("click", () => {
@@ -1939,9 +2747,9 @@ function bind() {
     refreshTranslators();
   });
 
-  $("btn-new").addEventListener("click", openNewDialog);
+  $("btn-new").addEventListener("click", () => toggleView("new-dialog", openNewDialog));
   $("btn-empty-new").addEventListener("click", openNewDialog);
-  $("btn-new-cancel").addEventListener("click", () => $("new-dialog").close());
+  $("btn-new-cancel").addEventListener("click", () => closeView("new-dialog"));
   $("new-form").addEventListener("submit", startNewStory);
   $("sc-scenario").addEventListener("change", onScenarioChange);
   $("sc-character").addEventListener("change", onCharacterChange);
@@ -1973,15 +2781,39 @@ function bind() {
   newForm.querySelectorAll('input[name="language"]').forEach((radio) => radio.addEventListener("change", updateTranslationHint));
 
   document.querySelectorAll("dialog [data-close]").forEach((b) =>
-    b.addEventListener("click", () => b.closest("dialog").close()));
+    b.addEventListener("click", () => closeView(b.closest("dialog").id)));
 
-  $("btn-debug").addEventListener("click", () => toggleDebug());
-  $("btn-context").addEventListener("click", () => toggleContext());
-  $("btn-context-close").addEventListener("click", () => {
-    toggleContext(false);
-    localStorage.setItem(CONTEXT_KEY, "0");
+  $("btn-debug").addEventListener("click", () => toggleView("debug"));
+  $("btn-context").addEventListener("click", () => toggleView("context-panel"));
+  $("btn-reasoning").addEventListener("click", () => toggleView("reasoning-panel"));
+  for (const side of Object.values(PANELS)) {
+    for (const view of side.views) {
+      if ($(view).tagName === "DIALOG") $(view).addEventListener("close", () => onPanelDialogClosed(view));
+    }
+  }
+  // × das vistas fixas: só aparece em tela estreita, onde o painel é uma camada.
+  document.querySelectorAll(".panel-close").forEach((b) => b.addEventListener("click", () => {
+    b.closest(".side-panel").classList.remove("open");
+    updatePanelButtons();
+  }));
+  narrowScreen.addEventListener("change", () => {
+    // Ao estreitar a janela, só vira camada o que não é a vista padrão (um formulário aberto).
+    for (const [side, panel] of Object.entries(PANELS)) {
+      $(panel.el).classList.toggle("open", narrowScreen.matches && state.panelView[side] !== panel.home);
+    }
+    updatePanelButtons();
   });
-  $("btn-debug-close").addEventListener("click", () => toggleDebug(false));
+  for (const id of ["memory-form", "edit-form"]) $(id).addEventListener("input", () => { $(id).dataset.dirty = "1"; });
+  const topbar = document.querySelector(".topbar");
+  const syncTopbar = () => document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
+  new ResizeObserver(syncTopbar).observe(topbar);
+  syncTopbar();
+  $("rs-think").addEventListener("change", onReasoningToggle);
+  $("rs-budget").addEventListener("change", onReasoningBudget);
+  $("rs-view").addEventListener("change", (e) => {
+    state.reasoningView = e.target.value;
+    renderReasoning();
+  });
   $("btn-preview").addEventListener("click", showPreview);
   $("btn-last-gen").addEventListener("click", () => renderDebug(state.lastReport));
   document.querySelectorAll(".debug .tab").forEach((t) => t.addEventListener("click", () => selectTab(t.dataset.tab)));
@@ -2056,7 +2888,11 @@ async function init() {
   }
   refreshStatus();
   setInterval(refreshStatus, 30000);
-  if (localStorage.getItem(CONTEXT_KEY) === "1") toggleContext(true);
+  for (const side of ["left", "right"]) {
+    // só atualiza o lado que continua na vista padrão: um formulário aberto
+    // enquanto a página carregava fica onde está
+    if (state.panelView[side] === PANELS[side].home) showView(PANELS[side].home, { open: false });
+  }
   setBusy(false);
   input.focus();
 }

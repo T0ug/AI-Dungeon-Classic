@@ -49,7 +49,7 @@ def test_narrative_history_exceeds_eight_turns_and_respects_token_budget(tmp_pat
     trimmed = engine.preview(story)
     assert trimmed.messages == last_three and trimmed.included_turns == [17, 18, 19]
     assert not trimmed.opening_included and trimmed.prompt_tokens <= trimmed.budget
-    assert all(d["reason"] == "orçamento de tokens" for d in trimmed.dropped_turns)
+    assert all(d["reason"].startswith("orçamento de tokens") for d in trimmed.dropped_turns)
 
     storage = StorageManager(tmp_path)
     storage.save(story)

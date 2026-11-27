@@ -92,6 +92,16 @@ def strip_reasoning(text: str) -> tuple[str, bool]:
     return out, removed
 
 
+def extract_reasoning(raw: str) -> str:
+    """Raciocínio escrito no próprio texto (<think>…</think>), sem as tags.
+
+    Para o painel Raciocínio, quando o backend não separa o raciocínio da resposta.
+    """
+    blocks = [_REASONING_OPEN.sub("", _REASONING_CLOSE.sub("", m.group(0))).strip()
+              for m in _REASONING_BLOCK.finditer(raw)]
+    return "\n\n".join(b for b in blocks if b)
+
+
 def process_output(raw: str, after_newline: bool = True, language: str = "en") -> ProcessedOutput:
     """Aplica, nesta ordem:
 
@@ -173,9 +183,11 @@ _ADVERB = r"(?:\w+ly\s+|then\s+|finally\s+|also\s+)?"
 _SPEECH_AFTER_YOU = re.compile(rf"\byou\s+{_ADVERB}({_SPEECH_VERBS})\b", re.IGNORECASE)
 _SPEECH_BEFORE_YOU = re.compile(rf"\"\s*,?\s*you\s+{_ADVERB}({_SPEECH_VERBS})\b", re.IGNORECASE)
 _DECISION = re.compile(rf"\byou\s+{_ADVERB}({_DECISION_VERBS})\b", re.IGNORECASE)
+_LEADING_SPEECH = re.compile(rf"\s*you\s+{_ADVERB}({_SPEECH_VERBS})\b", re.IGNORECASE)
 _PT_ADVERB = r"(?:(?:então|agora|finalmente|também|\w+mente)\s+)?"
 _PT_SPEECH_VERBS = r"(?:diz|disse|fala|falou|pergunta|perguntou|responde|respondeu|grita|gritou|sussurra|sussurrou|murmura|murmurou)"
 _PT_SPEECH = re.compile(rf"\bvoc[eê]\s+{_PT_ADVERB}{_PT_SPEECH_VERBS}\b", re.IGNORECASE)
+_PT_LEADING_SPEECH = re.compile(rf"\s*voc[eê]\s+{_PT_ADVERB}{_PT_SPEECH_VERBS}\b", re.IGNORECASE)
 _PT_SPEECH_INVERTED = re.compile(rf'"\s*[,—-]?\s*{_PT_SPEECH_VERBS}\s+voc[eê]\b', re.IGNORECASE)
 _PT_DECISION = re.compile(
     rf"\bvoc[eê]\s+{_PT_ADVERB}(decide|decidiu|escolhe|escolheu|aceita|aceitou|concorda|concordou|"
@@ -202,8 +214,12 @@ def split_sentences(text: str) -> list[tuple[int, str]]:
         if ch == "\n":
             end, inside = i + 1, False  # falas não atravessam linhas
         elif ch == '"':
-            # aspa de fechamento logo depois de . ! ? termina a frase
-            if inside and i > 0 and text[i - 1] in ".!?" and (i + 1 >= n or text[i + 1].isspace()):
+            # aspa de fechamento logo depois de . ! ? termina a frase, a menos que a
+            # frase continue em minúscula ("Who goes there?" you ask.): aí a fala e
+            # o verbo de fala ficam juntos, para a agência do jogador enxergar os dois.
+            following = text[i + 1 :].lstrip(" \t")[:1]
+            if (inside and i > 0 and text[i - 1] in ".!?" and (i + 1 >= n or text[i + 1].isspace())
+                    and not following.islower()):
                 end = i + 1
             inside = not inside
         elif ch in ".!?" and not inside:
@@ -234,17 +250,24 @@ def find_agency_violations(text: str, action: str = "", language: str = "en") ->
     """
     action_lower = action.lower()
     found: list[tuple[int, str, str]] = []
-    for start, sentence in split_sentences(text):
+    sentences = split_sentences(text)
+    for index, (start, sentence) in enumerate(sentences):
         quotes = re.findall(r'"([^"]+)"?', sentence)
-        speech = (_SPEECH_AFTER_YOU.search(sentence) or _SPEECH_BEFORE_YOU.search(sentence))
+        # Só a narração conta: "Did you say herbs?" dentro da fala de um NPC não
+        # é o jogador falando. As aspas viram "" para "...", you say continuar casando.
+        outside = _outside_quotes(sentence)
+        speech = (_SPEECH_AFTER_YOU.search(outside) or _SPEECH_BEFORE_YOU.search(outside))
         if language == "pt":
-            speech = speech or _PT_SPEECH.search(sentence) or _PT_SPEECH_INVERTED.search(sentence)
+            speech = speech or _PT_SPEECH.search(outside) or _PT_SPEECH_INVERTED.search(outside)
+        if quotes and not speech and not outside.replace('"', "").strip() and index + 1 < len(sentences):
+            # Frase que é só uma fala, seguida de "You say." / "Você diz." na frase seguinte.
+            following = _outside_quotes(sentences[index + 1][1])
+            speech = _LEADING_SPEECH.match(following) or (language == "pt" and _PT_LEADING_SPEECH.match(following))
         if quotes and speech:
             spoken_by_player = any(q.strip().lower()[:40] in action_lower for q in quotes if q.strip())
             if not spoken_by_player:
                 found.append((start, sentence, "falou pelo jogador"))
                 continue
-        outside = _outside_quotes(sentence)
         match = _DECISION.search(outside)
         if language == "pt":
             match = match or _PT_DECISION.search(outside)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -10,6 +11,11 @@ from typing import Any
 from .config import StorySettings, _from_dict
 
 SCHEMA_VERSION = 1
+
+# Campos de uma resposta gerada. "Tentar de novo" guarda cada resposta como uma
+# versão do turno; a versão ativa fica nos campos principais (e entra no contexto).
+VERSION_FIELDS = ("result_raw", "result", "result_language", "seed", "prompt", "metrics", "baseline",
+                  "reasoning", "edited")
 
 
 def now_iso() -> str:
@@ -40,17 +46,48 @@ class Turn:
     # Idiomas do texto canônico: Retry pode manter uma ação EN e gerar resultado PT.
     action_language: str = "en"
     result_language: str = "en"
+    # Raciocínio do modelo antes da narração (think). Só para o painel
+    # Raciocínio: nunca entra no prompt.
+    reasoning: str = ""
+    # Todas as respostas geradas para esta ação, em ordem (Tentar de novo não
+    # apaga as anteriores). versions[active_version] espelha os campos principais.
+    # Vazio = uma versão só (turnos antigos ou nunca refeitos).
+    versions: list[dict[str, Any]] = field(default_factory=list)
+    active_version: int = 0
     id: str = field(default_factory=new_id)
     created_at: str = field(default_factory=now_iso)
 
+    def version_snapshot(self) -> dict[str, Any]:
+        return {name: copy.deepcopy(getattr(self, name)) for name in VERSION_FIELDS}
+
+    def all_versions(self) -> list[dict[str, Any]]:
+        """Versões com a ativa atualizada (uma edição muda só a versão ativa)."""
+        if not self.versions:
+            return [self.version_snapshot()]
+        versions = [dict(v) for v in self.versions]
+        versions[min(max(self.active_version, 0), len(versions) - 1)] = self.version_snapshot()
+        return versions
+
+    def apply_version(self, version: dict[str, Any]) -> None:
+        for name in VERSION_FIELDS:
+            if name in version:
+                setattr(self, name, copy.deepcopy(version[name]))
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if self.versions:
+            data["versions"] = self.all_versions()
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Turn":
         turn = _from_dict(cls, data)
         if turn.action_language not in ("en", "pt") or turn.result_language not in ("en", "pt"):
             raise ValueError("Idioma do turno inválido; use en ou pt.")
+        if not isinstance(turn.versions, list) or not all(isinstance(v, dict) for v in turn.versions):
+            turn.versions = []
+        if not isinstance(turn.active_version, int) or not 0 <= turn.active_version < max(1, len(turn.versions)):
+            turn.active_version = max(0, len(turn.versions) - 1)
         return turn
 
 
@@ -68,6 +105,10 @@ class Story:
     # cache das traduções exibidas (chave = hash do texto em inglês).
     sources: dict[str, str] = field(default_factory=dict)
     translations: dict[str, str] = field(default_factory=dict)
+    # Tradução sob demanda (clicar num trecho): chave = hash do texto original,
+    # valor = {"text": tradução, "translator": quem traduziu}. Só para exibir:
+    # nunca entra no prompt.
+    passage_translations: dict[str, dict[str, str]] = field(default_factory=dict)
     # Idiomas de contexto, memória e abertura; ausências em saves antigos = inglês.
     field_languages: dict[str, str] = field(default_factory=dict)
     id: str = field(default_factory=new_id)

@@ -83,7 +83,7 @@ class FakeTranslator:
         self.calls = []
         self.library = self._Library()
 
-    def translate(self, text, src, tgt, settings):
+    def translate(self, text, src, tgt, settings, on_stream=None):
         self.calls.append((text, src, tgt, settings.engine))
         if not text.strip():
             return text

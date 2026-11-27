@@ -2,7 +2,9 @@
 
 Ordem: contexto permanente, memória, abertura (enquanto a regra permitir),
 últimos N pares ação/resultado e a ação atual. Quando falta espaço, sai
-primeiro a abertura e depois os pares mais antigos, sempre inteiros.
+primeiro a abertura e depois os pares mais antigos, sempre inteiros. Com
+trim_turns > 1 os pares antigos saem em blocos, para o começo do prompt
+se repetir de um turno para o outro e o backend reaproveitar o cache.
 O contexto permanente e a ação atual nunca são cortados: se não couberem,
 ContextTooLarge é levantado com uma mensagem para o jogador.
 
@@ -103,12 +105,25 @@ class ContextManager:
             opening_section = opening + turns[0].result
             candidates = candidates[1:]
 
+        # Corte em blocos: o começo da janela só anda em múltiplos de `step`
+        # (posições contadas desde o primeiro turno), então ele fica parado por
+        # vários turnos seguidos e o prefixo do prompt se repete.
+        step = max(1, settings.trim_turns)
         if settings.memory_turns > 0:
-            window = candidates[-settings.memory_turns :]
+            step = min(step, settings.memory_turns)  # a janela nunca fica vazia por causa do bloco
+        block = f" (corte em blocos de {step} turnos)" if step > 1 else ""
+
+        def aligned(start: int) -> int:
+            return -(-start // step) * step
+
+        total = len(candidates)
+        if settings.memory_turns > 0:
+            first = aligned(max(0, total - settings.memory_turns))
+            window = candidates[first:]
         else:
             window = []
         dropped = [
-            {"index": i, "reason": f"fora da janela de {settings.memory_turns} turnos"}
+            {"index": i, "reason": f"fora da janela de {settings.memory_turns} turnos{block}"}
             for i in candidates
             if i not in window
         ]
@@ -119,19 +134,33 @@ class ContextManager:
             include_opening = False
             opening_note = f"removida após {settings.keep_opening_turns} turnos (regra do original)"
 
-        while True:
-            body = (opening_section if include_opening else "") + "".join(
-                turns[i].action_formatted + turns[i].result for i in window
+        def measure(with_opening: bool, chosen: list[int]) -> tuple[str, int]:
+            body = (opening_section if with_opening else "") + "".join(
+                turns[i].action_formatted + turns[i].result for i in chosen
             ) + action
-            prompt = join_prompt(header, body)
-            tokens = count(render(include_opening, list(window)) if render else prompt)
-            if tokens <= budget:
-                break
-            if include_opening:
-                include_opening = False
-                opening_note = "removida: não coube no orçamento de tokens"
-                continue
-            dropped.append({"index": window.pop(0), "reason": "orçamento de tokens"})
+            text = join_prompt(header, body)
+            return text, count(render(with_opening, list(chosen)) if render else text)
+
+        prompt, tokens = measure(include_opening, window)
+        if tokens > budget and include_opening:
+            include_opening = False
+            opening_note = "removida: não coube no orçamento de tokens"
+            prompt, tokens = measure(False, window)
+        if tokens > budget:
+            # Menor corte que cabe (um turno por vez, como antes)...
+            offset = total - len(window)
+            cut = 0
+            while tokens > budget:
+                cut += 1
+                prompt, tokens = measure(False, window[cut:])
+            # ...arredondado para a fronteira de bloco seguinte, desde que isso
+            # não tire o turno mais recente que cabia.
+            target = aligned(offset + cut) - offset
+            if target > cut and target < len(window):
+                cut = target
+                prompt, tokens = measure(False, window[cut:])
+            dropped += [{"index": i, "reason": f"orçamento de tokens{block}"} for i in window[:cut]]
+            window = window[cut:]
 
         warnings = []
         if not self.tokenizer.exact:

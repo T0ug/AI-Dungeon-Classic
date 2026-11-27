@@ -8,17 +8,25 @@ from __future__ import annotations
 
 import random
 import re
+import threading
+import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from .action_formatter import PLAYER_MODES, EmptyActionError, Mode, format_action
-from .backends.base import BackendError, CompletionBackend
+from .backends.base import BackendError, CompletionBackend, GenerationResult, StreamAborted
 from .config import AGENCY_MODES, preset_settings, system_prompt_for_language
 from .context_manager import BuiltContext, ContextManager, ContextTooLarge
-from .output_processor import ValidationSettings, apply_player_agency, find_rejection, process_output
+from .output_processor import (
+    ValidationSettings,
+    apply_player_agency,
+    extract_reasoning,
+    find_rejection,
+    process_output,
+)
 from .story import Story, Turn
 from .text_utils import standardize_punctuation
-from .tokenizer import Tokenizer, get_tokenizer
+from .tokenizer import Tokenizer, calibrate_chars_per_token, tokenizer_from_settings
 
 # Modo chat: instruções internas em inglês ou português conforme a narração.
 CHAT_START = "(Start the story.)"
@@ -38,6 +46,10 @@ CHAT_OPENING_PT = (
 )
 # Separa, em result_raw, a saída bruta de cada continuação automática.
 EXTENSION_MARK = "\n\n[continuação automática {n}]\n"
+
+
+class GenerationCancelled(Exception):
+    """O jogador apertou Parar: a leitura do streaming para e o Ollama cancela."""
 
 
 class NothingToUndo(ValueError):
@@ -98,6 +110,7 @@ class Attempt:
     tokens_per_second: float | None
     duration_s: float
     done_reason: str | None
+    reasoning: str = ""  # raciocínio (think) desta tentativa; nunca entra no contexto
 
 
 @dataclass
@@ -176,6 +189,15 @@ class StoryEngine:
         self.single_backend = None if isinstance(backend, dict) else backend
         self.fixed_tokenizer = tokenizer
         self.rng = rng or random.Random()
+        # Painel Raciocínio: recebe {"type": "attempt"|"thinking"|"content"|"note", ...}
+        # durante a geração. O servidor instala um ouvinte; sem ele nada muda.
+        self.stream_listener = None
+        # Botão Parar: o servidor liga; cada pedaço transmitido confere e interrompe.
+        self.cancel_requested = threading.Event()
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        if self.stream_listener is not None:
+            self.stream_listener(event)
 
     def backend_for(self, story: Story) -> CompletionBackend:
         if self.single_backend is not None:
@@ -186,7 +208,20 @@ class StoryEngine:
             raise BackendError(f"Backend desconhecido: {story.backend}") from None
 
     def tokenizer_for(self, story: Story) -> Tokenizer:
-        return self.fixed_tokenizer or get_tokenizer(story.settings.context.tokenizer)
+        ctx = story.settings.context
+        return self.fixed_tokenizer or tokenizer_from_settings(ctx.tokenizer, ctx.chars_per_token)
+
+    def _calibrate(self, story: Story, built: BuiltContext, attempts: list["Attempt"]) -> None:
+        """Ajusta a estimativa de tokens com a contagem real da primeira tentativa.
+
+        Só vale para a estimativa ("approx"): o texto contado (built.prompt) é o
+        mesmo que foi medido, então a razão já inclui as marcas do template de chat.
+        """
+        ctx = story.settings.context
+        if self.fixed_tokenizer is not None or ctx.tokenizer != "approx":
+            return
+        real = next((a.prompt_tokens_backend for a in attempts if a.prompt_tokens_backend), None)
+        ctx.chars_per_token = calibrate_chars_per_token(ctx.chars_per_token, len(built.prompt), real)
 
     # -- operações -----------------------------------------------------------
 
@@ -211,6 +246,7 @@ class StoryEngine:
         if not story.turns:
             raise NothingToUndo("Não há resultado para gerar de novo.")
         last = story.turns[-1]
+        history = last.all_versions()  # a resposta atual e as anteriores continuam guardadas
         report = self._run(
             story,
             story.turns[:-1],
@@ -218,12 +254,32 @@ class StoryEngine:
             last.action_raw,
             last.action_formatted,
             replace_last=True,
-            avoid=[last.result],
+            # evita repetir qualquer versão já gerada, não só a última
+            avoid=[v["result"] for v in history if v.get("result")],
             action_language=last.action_language,
         )
         if report.accepted:
-            story.turns[-1].input_translation = last.input_translation
+            new = story.turns[-1]
+            new.input_translation = last.input_translation
+            new.versions = history + [new.version_snapshot()]
+            new.active_version = len(new.versions) - 1
         return report
+
+    def select_version(self, story: Story, turn_id: str, index: int) -> Turn:
+        """Troca a resposta de um turno por outra versão guardada. A escolhida passa
+        a valer para o contexto; os turnos seguintes ficam como estão."""
+        try:
+            turn = story.turns[story.find_turn(turn_id)]
+        except KeyError:
+            raise TurnNotFound(f"Turno não encontrado: {turn_id}") from None
+        versions = turn.all_versions()
+        if not 0 <= index < len(versions):
+            raise ValueError(f"Este turno tem {len(versions)} versão(ões); não existe a {index + 1}.")
+        turn.versions = versions
+        turn.apply_version(versions[index])
+        turn.active_version = index
+        story.touch()
+        return turn
 
     def undo(self, story: Story) -> Turn:
         if not story.turns:
@@ -354,9 +410,9 @@ class StoryEngine:
                 index in included, dropped.get(index, error), index)
         return {
             "prompt_tokens": built.prompt_tokens if built else None,
-            "budget": built.budget if built else min(ctx.max_prompt_tokens, inference.num_ctx - inference.num_predict),
+            "budget": built.budget if built else min(ctx.max_prompt_tokens, inference.num_ctx - self.generation_reserve(story)),
             "num_ctx": inference.num_ctx,
-            "num_predict": inference.num_predict,
+            "num_predict": self.generation_reserve(story),
             "tokenizer": tokenizer.name,
             "exact": tokenizer.exact,
             "error": error,
@@ -372,6 +428,21 @@ class StoryEngine:
     def _chat(story: Story) -> bool:
         return story.settings.prompt.mode == "chat"
 
+    def generation_reserve(self, story: Story) -> int:
+        """Tokens reservados para o que o modelo gera: a resposta e, com o
+        raciocínio ligado num backend que o suporta, o limite do raciocínio
+        (o Ollama conta os dois no mesmo num_predict e na mesma janela)."""
+        inference = story.settings.inference
+        reserve = inference.num_predict
+        if inference.think and self._chat(story):
+            try:
+                backend = self.backend_for(story)
+            except BackendError:
+                return reserve
+            if getattr(backend, "supports_stream", False):
+                reserve += max(1, inference.think_budget)
+        return reserve
+
     def _build(self, story: Story, turns: list[Turn], mode: Mode, formatted: str) -> BuiltContext:
         if story.settings.prompt.language not in ("en", "pt"):
             raise ValueError("Idioma de narração inválido.")
@@ -386,7 +457,7 @@ class StoryEngine:
             memory=story.memory,
             settings=story.settings.context,
             num_ctx=inference.num_ctx,
-            num_predict=inference.num_predict,
+            num_predict=self.generation_reserve(story),
         )
         if mode is Mode.START:
             # A abertura é a "ação atual" da primeira geração: nunca é cortada.
@@ -520,6 +591,8 @@ class StoryEngine:
                 'o preset "Modelo base moderno".'
             )
         built = self._build(story, turns_before, mode, action_formatted)
+        # A página mostra a ação e a narração em andamento na história (só exibição).
+        self._emit({"type": "action", "mode": mode.value, "text": action_formatted, "replace": replace_last})
         previous = [turns_before[-1].result] if turns_before else []
         previous += avoid or []
         validation = ValidationSettings(
@@ -548,24 +621,60 @@ class StoryEngine:
             used_seeds.add(seed)
             return seed
 
+        partial = {"content": "", "thinking": ""}  # o que já chegou da tentativa em andamento
+
+        def on_stream(kind: str, text: str) -> None:
+            if kind in partial:
+                partial[kind] += text
+            self._emit({"type": kind, "text": text})
+            if self.cancel_requested.is_set():
+                raise GenerationCancelled()
+
         def generate(seed: int, prompt: str | None = None, extra: list[dict] | None = None):
+            kwargs = {}
+            if getattr(backend, "supports_stream", False):
+                kwargs["on_stream"] = on_stream
             if chat:
                 return backend.complete_chat(built.system, built.messages + (extra or []), story.model,
-                                             inference, seed)
-            return backend.complete(built.prompt if prompt is None else prompt, story.model, inference, seed)
+                                             inference, seed, **kwargs)
+            return backend.complete(built.prompt if prompt is None else prompt, story.model, inference, seed,
+                                    **kwargs)
 
         attempts: list[Attempt] = []
         accepted_result = None
-        for _ in range(1 + max(0, settings.generation.max_retries)):
+        cancelled = False
+        for number in range(1, 2 + max(0, settings.generation.max_retries)):
+            if self.cancel_requested.is_set():
+                cancelled = True
+                break
+            self._emit({"type": "attempt", "label": f"tentativa {number}"})
             seed = new_seed()
-            result = generate(seed)
+            partial["content"] = partial["thinking"] = ""
+            started = time.perf_counter()
+            try:
+                result = generate(seed)
+            except (GenerationCancelled, StreamAborted):
+                # Parar: fica o que já foi narrado (se houver); no raciocínio, nada.
+                cancelled = True
+                if not partial["content"].strip():
+                    break
+                result = GenerationResult(text=partial["content"], duration_s=time.perf_counter() - started,
+                                          done_reason="cancelled", reasoning=partial["thinking"])
             processed = process_output(result.text, after_newline=after_newline, language=language)
             if chat:
                 processed.text = _glue_start(processed.text, after_newline)
-            processed.text, note, rejection = apply_player_agency(processed.text, action_formatted, agency, language=language)
+            processed.text, note, rejection = apply_player_agency(processed.text, action_formatted,
+                                                                  "cut" if cancelled and agency != "off" else agency,
+                                                                  language=language)
             if note:
                 processed.notes.append(note)
-            rejection = rejection or find_rejection(processed.text, previous, validation)
+            if cancelled:
+                processed.notes.append("interrompido pelo jogador (botão Parar)")
+                # o jogador escolheu ficar com o trecho: só um texto vazio não vale
+                # o trecho que sobrou do pós-processamento vale; vazio, nada é salvo
+                rejection = None if processed.text.strip() else (rejection or "resposta vazia após o processamento")
+            else:
+                rejection = rejection or find_rejection(processed.text, previous, validation)
             attempts.append(
                 Attempt(
                     seed=seed,
@@ -579,12 +688,16 @@ class StoryEngine:
                     tokens_per_second=result.tokens_per_second,
                     duration_s=round(result.duration_s, 3),
                     done_reason=result.done_reason,
+                    reasoning=result.reasoning or extract_reasoning(result.text),
                 )
             )
             if rejection is None:
                 accepted_result = (result, processed)
                 break
+            if cancelled:
+                break
 
+        self._calibrate(story, built, attempts)
         report = GenerationReport(
             accepted=accepted_result is not None,
             mode=mode.value,
@@ -603,6 +716,9 @@ class StoryEngine:
         if settings.generation.raw_baseline and attempts:
             report.baseline = self._baseline(attempts[0])
 
+        if accepted_result is None and cancelled:
+            report.message = "Geração interrompida. Nada foi salvo neste turno."
+            return report
         if accepted_result is None:
             report.message = (
                 f"O modelo não produziu um resultado utilizável em {len(attempts)} tentativa(s). "
@@ -622,8 +738,11 @@ class StoryEngine:
 
         result, processed = accepted_result
         notes = list(processed.notes)
-        text, extensions = self._extend(story, built, chat, inference, processed.text, action_formatted,
-                                        agency, previous, validation, new_seed, generate, notes)
+        if cancelled:
+            text, extensions = processed.text, []  # Parar: sem continuações automáticas
+        else:
+            text, extensions = self._extend(story, built, chat, inference, processed.text, action_formatted,
+                                            agency, previous, validation, new_seed, generate, notes, partial)
         # As notas finais (continuações, resposta curta) também aparecem na
         # tentativa aceita do relatório, como no turno salvo.
         attempts[-1].notes = notes
@@ -641,6 +760,11 @@ class StoryEngine:
             result=text,
             action_language=action_language or language,
             result_language=language,
+            reasoning="\n\n".join(
+                part for part in [final.reasoning]
+                + [f"[continuação {i + 1}]\n{e['reasoning']}" for i, e in enumerate(extensions) if e.get("reasoning")]
+                if part
+            ),
             seed=final.seed,
             prompt=built.prompt,
             metrics={
@@ -675,7 +799,7 @@ class StoryEngine:
         return report
 
     def _extend(self, story, built, chat, inference, text, action_formatted, agency, previous, validation,
-                new_seed, generate, notes) -> tuple[str, list[dict[str, Any]]]:
+                new_seed, generate, notes, partial=None) -> tuple[str, list[dict[str, Any]]]:
         """Tamanho mínimo: continua o mesmo turno enquanto o texto tiver menos de
         min_words palavras, até max_extensions vezes. Texto puro: prompt original +
         texto aceito. Chat: as mesmas mensagens + a resposta parcial (assistente) +
@@ -701,12 +825,35 @@ class StoryEngine:
             else:
                 prompt = built.prompt + text
                 cont_after_newline = prompt.endswith("\n")
-            if tokenizer.count(prompt) + inference.num_predict > inference.num_ctx:
+            if tokenizer.count(prompt) + self.generation_reserve(story) > inference.num_ctx:
                 notes.append("continuação automática não feita: o prompt não caberia em num_ctx")
                 break
             seed = new_seed()
+            self._emit({"type": "attempt", "label": f"continuação automática {len(extensions) + 1}"})
+            if self.cancel_requested.is_set():
+                break
+            if partial is not None:
+                partial["content"] = partial["thinking"] = ""
+            started = time.perf_counter()
             try:
                 result = generate(seed, prompt=prompt, extra=extra)
+            except (GenerationCancelled, StreamAborted):
+                # Parar no meio da continuação: fica o que ela já escreveu.
+                raw = partial["content"] if partial is not None else ""
+                if raw.strip():
+                    piece = process_output(raw, after_newline=cont_after_newline, language=language)
+                    piece.text, note, _ = apply_player_agency(piece.text, action_formatted,
+                                                              "cut" if agency != "off" else agency, language=language)
+                    if piece.text.strip():
+                        extensions.append({
+                            "seed": seed, "raw": raw, "processed": piece.text,
+                            "notes": piece.notes + ([note] if note else []), "rejection": None,
+                            "generated_tokens": None, "duration_s": round(time.perf_counter() - started, 3),
+                            "done_reason": "cancelled", "reasoning": partial["thinking"] or extract_reasoning(raw),
+                        })
+                        text = _join_parts(text, piece.text)
+                notes.append("continuação automática interrompida pelo jogador")
+                break
             except BackendError as exc:
                 extensions.append({
                     "seed": seed, "raw": "", "processed": "", "notes": [],
@@ -732,6 +879,7 @@ class StoryEngine:
                 "generated_tokens": result.generated_tokens,
                 "duration_s": round(result.duration_s, 3),
                 "done_reason": result.done_reason,
+                "reasoning": result.reasoning or extract_reasoning(result.text),
             }
             extensions.append(entry)
             if rejection or piece.is_empty:
