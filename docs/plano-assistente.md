@@ -33,6 +33,7 @@ Dois usos:
 | Fim da criação | O assistente **preenche o formulário** Nova aventura e mostra um resumo; o jogador confirma em **Começar**. |
 | Ajustes no jogo | **Proposta com antes/depois + Aplicar**; depois de aplicada, **Desfazer ajuste**. Nada muda sem o clique. |
 | O que o assistente muda no jogo | **Textos e instrução do narrador** (título, contexto permanente, memória, abertura, `prompt.system_prompt`) e **parâmetros da narração** dentro de limites seguros (temperatura, tamanho da resposta, penalidade de repetição, tamanho mínimo, Strict Player Agency). **Não** troca modelo nem preset no jogo (pode sugerir, o jogador troca em Configurações). Nunca mexe nos turnos. |
+| Preset na criação | **O assistente escolhe o melhor preset** com base em tudo o que alinhou com o jogador (modelo e tamanho dele, tipo chat ou texto puro, tamanho das respostas, ritmo, idioma, memória da máquina, custo), não só pelo nome do modelo, e explica a escolha no resumo. Experiência do dono do projeto: o **Qwen 3.5 — Narrativa (16k)** vai bem com modelos de chat pequenos, de **2B a 4B**, que são os que ele mais usa. |
 | Conversa | **Salva na aventura** (continua ao reabrir, aparece no celular, vai na exportação JSON). Nunca entra no prompt do narrador. |
 
 ## Estado atual (27/11/2026)
@@ -135,9 +136,10 @@ blocos:
    - idioma: os campos são escritos no idioma do narrador (inglês para texto puro e
      para os modos com tradução; português no Português direto), e a conversa com o
      jogador é sempre em português.
-3. **Catálogo de agora:** modelos disponíveis por backend (de `/api/backends`), o preset
-   sugerido de cada um (`suggest_preset`), se é chat ou texto puro, os presets com o
-   que cada um muda, e os cenários prontos como exemplos de tom.
+3. **Catálogo de agora:** modelos disponíveis por backend (de `/api/backends`), se cada
+   um é chat ou texto puro, o tamanho quando o nome ou o Ollama informa (2B, 4B, 8B...),
+   o preset que o nome sugere (`suggest_preset`, só como ponto de partida), o **guia dos
+   presets** (ver "Escolha do preset") e os cenários prontos como exemplos de tom.
 4. **Estado da aventura** (só no ajuste): campos atuais, instrução do narrador atual,
    parâmetros, o relatório do painel Contexto (`engine.context_report`: o que o
    narrador recebe e quanto ocupa) e os últimos turnos que couberem no orçamento do
@@ -188,6 +190,40 @@ blocos:
   tratados igual.
 - Tudo grava pelo `TrackedStorage`: a revisão sobe e os outros aparelhos veem a conversa
   e o ajuste pela sincronização que já existe.
+
+### Escolha do preset
+
+Na criação, o preset é uma **decisão do assistente**, não só o que o nome do modelo
+sugere. Ele decide com o que alinhou com o jogador: o modelo narrador e o tamanho dele,
+se é de chat ou texto puro, respostas curtas ou longas, ritmo, quanto da história precisa
+caber no contexto, idioma (Português direto exige chat), memória da máquina e custo por
+API. A proposta traz o preset escolhido e uma frase com o motivo, que aparece no resumo.
+
+- **Guia dos presets** (`PRESET_GUIDE`, junto de `PRESETS` em `app/config.py`): para cada
+  preset, uma descrição curta, para que tipo e tamanho de modelo serve, o que ele faz
+  (contexto, tamanho da resposta, instrução do narrador, Strict Player Agency,
+  continuações) e quando **não** usar. É a mesma fonte para o assistente e para uma
+  dica no seletor de preset da interface. Ponto de partida, a confirmar na etapa 4:
+  - **Qwen 3.5 — Narrativa (16k):** narrador de chat em parágrafo curto (até 150
+    tokens), instrução de narrador detalhada, Strict Player Agency em "gerar de novo",
+    contexto de 16k. Vai bem com modelos de chat pequenos, **de 2B a 4B** (experiência do
+    dono do projeto), não só os Qwen 3.5. Primeira escolha para modelos de chat locais
+    pequenos, a menos que o jogador peça respostas longas.
+  - **Modelo de chat local:** respostas mais longas (até 250 tokens), contexto de 8k,
+    instrução genérica; para modelos de chat maiores ou quando o jogador quer parágrafos
+    mais longos.
+  - **Wayfarer / LatitudeGames:** modelos de aventura da LatitudeGames.
+  - **Modelo de chat por API:** OpenAI, Claude, 9router (prompt limitado a 6000 tokens
+    pelo custo).
+  - **Classic 2019** (GPT-2 do AI Dungeon) e **Modelo base moderno** (texto puro): sem
+    instrução de narrador.
+- A **validação** recusa combinações que não funcionam: preset de chat com narrador de
+  texto puro (ou `/v1/completions`), Classic 2019 com modelo que não é GPT-2, Português
+  direto com preset de texto puro.
+- Os parâmetros que o jogador pediu (respostas mais longas, por exemplo) vão por cima do
+  preset escolhido, como a criação já aceita desde a etapa 0.
+- Durante o jogo o assistente continua sem trocar o preset (decisão acima): se outro
+  preset serviria melhor, ele diz qual e por quê, e o jogador troca em Configurações.
 
 ### Ollama: dois modelos ao mesmo tempo
 
@@ -257,8 +293,12 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
 - `app/assistant_prompts.py` (instrução, manual do harness, catálogo, formato) e
   `app/assistant.py` (conversa, chamada com streaming, proposta, validação, correção,
   gravação).
+- `PRESET_GUIDE` em `app/config.py` (um item por preset de `PRESETS`; teste que confere
+  que nenhum preset fica sem guia) e o tamanho do modelo no catálogo.
 - Rotas e feed ao vivo; allowlist remota.
-- Testes com `FakeChatBackend` roteirizado: proposta válida; JSON quebrado corrigido na
+- Testes com `FakeChatBackend` roteirizado: proposta válida; preset incompatível com o
+  modelo recusado; o guia dos presets e a regra "Qwen 3.5 Narrativa para chat de 2B a 4B"
+  estão na instrução do assistente; JSON quebrado corrigido na
   segunda tentativa; campo proibido e valor fora do limite recusados; desatualizada;
   aplicar e desfazer; narração em andamento; duas aventuras; conversa salva e limitada;
   rascunho que vira conversa da aventura; a instrução do assistente contém o manual e o
@@ -284,6 +324,10 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
   em inglês e uma abertura que termina no meio da frase).
 - Roteiro de conversas: criar fantasia, mistério e uma história em português direto;
   ajustar tom, tamanho, memória e agência no meio de uma partida.
+- **Escolha do preset:** com narradores de chat de 2B a 4B (Qwen 3.5 e pelo menos um de
+  outra família), o assistente deve propor o Qwen 3.5 — Narrativa; pedindo respostas
+  longas ou usando um modelo maior, conferir se a escolha muda e se o motivo faz sentido.
+  O guia é corrigido com o que se observar.
 - Ajustar a instrução do assistente com o que der errado; cada ajuste vira um teste que
   confere a regra na instrução.
 
