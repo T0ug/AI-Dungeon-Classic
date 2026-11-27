@@ -28,14 +28,15 @@ página web já é a interface, então bastam quatro partes:
 | 3. Layout de celular | **Concluída e conferida no navegador** (falta celular de verdade, etapa 5) |
 | 4. Revisão e correções | **Concluída** (revisão enxuta, depois da 5) |
 | 5. Verificação no navegador e num celular de verdade | **Concluída** (navegador e celular de verdade; feita antes da 4) |
-| 6. README, versão 0.7.0 e instalador | **Concluída** (falta só publicar, quando o dono pedir) |
+| 6. README, versão 0.7.0 e instalador | **Concluída e publicada** (release v0.7.0) |
 
 Suíte de testes no fim da etapa 6: **466 passed** (`node --check web/app.js` sem erro).
 Numa máquina nova, rode `setup.bat` (ou `pip install -r requirements.txt`) antes: sem o
 `segno`, dois testes do QR code falham.
 A versão em `app/__init__.py` é `0.7.0`; o README tem a seção "Modo remoto".
 
-O trabalho está no branch **`modo-remoto`**. O `main` continua igual à release 0.6.3.
+O modo remoto foi publicado na **0.7.0** (27/11/2026): `main`, `modo-remoto` e a tag `v0.7.0`
+apontam para o mesmo commit, e a release no GitHub tem o instalador e o `.sha256`.
 
 ## Como continuar em outra máquina
 
@@ -602,10 +603,12 @@ Safari, Samsung Internet), e se possível um print.
   gerado** (o `segno` foi junto), pareamento, `/icon.png`, `manifest.json` e 403 em
   `/api/providers` pela porta remota; desliga e fecha normalmente.
 
-### Falta
+### Publicação (27/11/2026, a pedido do dono do projeto)
 
-- Publicar (merge no `main`, push, tag `v0.7.0` e release com o instalador e o `.sha256`)
-  só quando o dono do projeto pedir.
+- `modo-remoto` juntado no `main` (avanço direto, sem commit de merge), tag `v0.7.0`, push
+  do `main`, do branch e da tag.
+- Release "AI Dungeon Classic 0.7.0" (Latest) com `AIDungeonClassic-Setup-0.7.0.exe` e o
+  `.sha256`, notas no formato da 0.6.3 (Novidades, Instalação, Validação).
 
 ### O plano original da etapa 6
 
