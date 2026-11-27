@@ -27,7 +27,7 @@ página web já é a interface, então bastam quatro partes:
 | 2. Sincronização entre aparelhos | **Concluída e conferida no navegador** |
 | 3. Layout de celular | **Concluída e conferida no navegador** (falta celular de verdade, etapa 5) |
 | 4. Revisão adversarial e correções | A fazer |
-| 5. Verificação no navegador e num celular de verdade | A fazer |
+| 5. Verificação no navegador e num celular de verdade | **Navegador concluído**; celular de verdade com o dono do projeto (feita antes da 4) |
 | 6. README, versão 0.7.0 e instalador | A fazer |
 
 Suíte de testes no fim da etapa 3: **461 passed** (`node --check web/app.js` sem erro).
@@ -429,7 +429,89 @@ os confirmados são corrigidos (com teste). Áreas:
 - **Regressões gerais**: modo desktop (`desktop.py`), `run.py`, instalador
   (o `segno` precisa estar no app congelado), tradução, versões do Tentar de novo.
 
-## Etapa 5: verificação (a fazer)
+## Etapa 5: verificação (parte 1 feita; parte 2, no celular, com o dono do projeto)
+
+A ordem foi trocada a pedido do dono do projeto: a verificação vem antes da revisão
+adversarial (etapa 4), para a revisão já partir dos problemas que os testes acharem.
+
+### Parte 1: navegador no PC (27/11/2026, concluída)
+
+Servidor de conferência com backend falso que narra devagar, saves e dados em pasta
+temporária, PC em `localhost:8798` (1920×1030, mouse) e "celular" pela porta remota
+`127.0.0.1:8799` (390×844, toque emulado), começando sem nenhuma aventura:
+
+- PC: primeira aventura pelo "Começar uma aventura"; painel Remoto liga pela chave,
+  mostra link, QR code e "Ligado, na porta 8799", botão do topo aceso.
+- Celular sem pareamento: página "Este aparelho ainda não está conectado" (401);
+  cookie de um pareamento antigo não vale; token errado: "Este link expirou" (403);
+  link certo: abre a aventura do PC.
+- Pela porta remota, `/api/remote`, `/api/providers`, baixar modelo, iniciar Ollama,
+  `/docs` e `/static/../`: todos 403 `local_only`; nada `.pc-only` visível.
+- Jogo inteiro pelo celular: Do, Say, Story, » Continuar, ↻ Tentar de novo (guarda as
+  duas versões), troca de versão pelas setas, ↶ Desfazer, ✎ Editar (contorno tracejado,
+  formulário em tela cheia, salva e fecha), Memória, Configurações (temperatura),
+  Carregar, Modelos (sem os botões de administração), Nova aventura (outro cenário).
+- Dois aparelhos: aventura criada no celular gera o aviso com Abrir no PC; jogada do
+  celular aparece ao vivo no PC e o Parar do PC a interrompe (fica o trecho narrado);
+  PC enviando durante a jogada do celular: aviso de ocupado, texto mantido, aviso troca
+  para "A outra geração terminou"; Tentar de novo de uma tela desatualizada: 409 e o
+  turno do celular intacto.
+- "Desconectar aparelhos": o celular cai para "não conectado" na consulta seguinte;
+  o link novo pareia de novo.
+- Modo remoto desligado com o celular jogando: "A conexão com o jogo caiu.
+  Reconectando…", desiste em ~7 s com aviso, texto mantido; religado, o celular volta
+  sem parear de novo e a jogada vai.
+- Servidor sem nenhum erro no log; no console, só os erros esperados dos próprios testes.
+
+Não deu para conferir aqui: lista de modelos (o backend falso não é Ollama; o PC dá o
+mesmo 503), tradução de verdade, celular de verdade.
+
+### Observações para a etapa 4 (não quebram o jogo)
+
+1. Quando outro aparelho aperta Parar, quem pediu a jogada não recebe aviso nenhum: a
+   narração só termina no meio.
+2. Depois que a conexão volta, o ponto de status fica "servidor offline" (vermelho) até a
+   próxima conferência, que roda a cada 30 s, mesmo com a sincronização já funcionando.
+3. No aparelho remoto, o aviso de conexão perdida é "O servidor do jogo não respondeu. Ele
+   ainda está rodando?"; ali a causa mais provável é o modo remoto desligado no PC, o PC
+   dormindo ou o Wi-Fi.
+4. Durante a recuperação de um pedido perdido, a narração ao vivo continua sendo
+   consultada a cada 350 ms mesmo sem servidor (barulho no console, bateria do celular).
+
+### Parte 2: celular de verdade (roteiro para o dono do projeto)
+
+Preparação no PC:
+
+1. No branch `modo-remoto`, abrir o jogo como sempre (`desktop.bat` ou `start.bat`). Se
+   for outra máquina, rodar `setup.bat` antes (instala o `segno`). As aventuras são as de
+   verdade (`saves/`): o formato dos saves não mudou.
+2. Botão **Remoto** → marcar "Permitir acesso pela rede local".
+3. O Windows pergunta pelo Firewall (aparece como **Python**, porque o jogo roda pelo
+   Python do `.venv`; no app instalado será o AI Dungeon Classic): marcar **Redes
+   privadas** e permitir (pede administrador). Se não perguntar e o celular não abrir,
+   conferir em Configurações → Rede e Internet → Wi-Fi → (rede) → **Rede privada**.
+4. O painel deve mostrar "Ligado, na porta 8765", um link `http://192.168.x.x:8765/pair?k=…`
+   e o QR code.
+
+No celular (mesmo Wi-Fi do PC, não o de visitantes):
+
+| # | O que fazer | O que deve acontecer |
+|---|---|---|
+| 1 | Ler o QR com a câmera e abrir o link | Abre a aventura do PC, sem rolagem para os lados |
+| 2 | Olhar o topo e a caixa de texto | Uma linha no topo (título, ponto, Menu); » ↻ ↶ ✎ aparecem como símbolos, não quadrados |
+| 3 | Tocar no campo e digitar uma ação | Teclado não cobre o campo; a linha de botões some; sem zoom ao tocar |
+| 4 | Enviar e acompanhar | Narração aparece ao vivo; teclado não volta a subir sozinho no fim |
+| 5 | Rolar para cima durante uma geração | A tela não é puxada; aparece "novo texto ↓" |
+| 6 | Menu → Memória, Contexto, Opções | Folhas em tela cheia; o gesto/botão de voltar do Android fecha a folha sem sair da página |
+| 7 | Girar o celular (paisagem e volta) | Layout se ajusta; nada fica cortado |
+| 8 | Jogar no PC enquanto o celular olha | Celular mostra "Outro aparelho está gerando…" e o texto ao vivo; Parar no celular para a geração do PC |
+| 9 | Enviar e bloquear a tela do celular no meio | Ao desbloquear: "Reconectando…" e depois o turno aparece (ou o aviso de que foi concluído) |
+| 10 | Adicionar à tela inicial (opcional) | Ícone do jogo; abre sem a barra do navegador |
+| 11 | No PC: Remoto → **Desconectar aparelhos** | O celular passa a mostrar "não está conectado"; o QR novo conecta de novo |
+| 12 | No PC: desligar a chave do modo remoto | Celular: "Reconectando…" e depois o aviso de que o servidor não respondeu |
+
+Anotar, para cada falha: o número da linha, o modelo do celular e o navegador (Chrome,
+Safari, Samsung Internet), e se possível um print.
 
 - **Navegador, no próprio PC**: subir um servidor de conferência em 127.0.0.1 com
   backend falso e pastas temporárias de saves e dados (nunca as do usuário), com
