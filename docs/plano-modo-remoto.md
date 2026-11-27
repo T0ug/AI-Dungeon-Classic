@@ -27,7 +27,7 @@ página web já é a interface, então bastam quatro partes:
 | 2. Sincronização entre aparelhos | **Concluída e conferida no navegador** |
 | 3. Layout de celular | **Concluída e conferida no navegador** (falta celular de verdade, etapa 5) |
 | 4. Revisão adversarial e correções | A fazer |
-| 5. Verificação no navegador e num celular de verdade | **Navegador concluído**; celular de verdade com o dono do projeto (feita antes da 4) |
+| 5. Verificação no navegador e num celular de verdade | **Concluída** (navegador e celular de verdade; feita antes da 4) |
 | 6. README, versão 0.7.0 e instalador | A fazer |
 
 Suíte de testes no fim da etapa 3: **461 passed** (`node --check web/app.js` sem erro).
@@ -429,7 +429,10 @@ os confirmados são corrigidos (com teste). Áreas:
 - **Regressões gerais**: modo desktop (`desktop.py`), `run.py`, instalador
   (o `segno` precisa estar no app congelado), tradução, versões do Tentar de novo.
 
-## Etapa 5: verificação (parte 1 feita; parte 2, no celular, com o dono do projeto)
+## Etapa 5: verificação (concluída)
+
+**Resultado da parte 2 (27/11/2026):** o dono do projeto rodou o roteiro abaixo num
+celular de verdade, pela rede Wi-Fi de casa, e os 12 itens passaram sem falha.
 
 A ordem foi trocada a pedido do dono do projeto: a verificação vem antes da revisão
 adversarial (etapa 4), para a revisão já partir dos problemas que os testes acharem.
