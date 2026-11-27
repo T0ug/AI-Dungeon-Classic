@@ -42,14 +42,14 @@ Dois usos:
 |---|---|
 | 0. Preparação (instrução do narrador no formulário, aplicar campos reaproveitável) | **Concluída** |
 | 1. Núcleo no servidor (prompts, protocolo, validação, conversa salva, rotas) | **Concluída** |
-| 2. Criação com IA (Nova aventura → Com IA) | A fazer |
+| 2. Criação com IA (Nova aventura → Com IA) | **Concluída** |
 | 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | A fazer |
 | 4. Qualidade das conversas com modelos reais | A fazer |
 | 5. Revisão e verificação (navegador e celular) | A fazer |
 | 6. README, versão 0.8.0 e instalador | A fazer |
 
 Ponto de partida: release 0.7.1 (`main`), 476 testes. Trabalho no branch **`assistente`**.
-Suíte no fim da etapa 0: **484 passed**; no fim da etapa 1: **506 passed**.
+Suíte no fim da etapa 0: **484 passed**; etapa 1: **506**; etapa 2: **512 passed**.
 
 ## Regras do projeto
 
@@ -341,7 +341,45 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
   rascunho que vira conversa da aventura; a instrução do assistente contém o manual e o
   estado atual; nada da conversa entra no prompt do narrador.
 
-## Etapa 2: criação com IA (a fazer)
+## Etapa 2: criação com IA (concluída)
+
+### O que foi feito (27/11/2026)
+
+- `index.html`: no topo de Nova aventura, **Manual | Com IA** (`data-new-mode`). O
+  formulário de sempre ficou dentro de `#nm-manual` (com as ações Cancelar/Começar em
+  `#nm-manual-actions`); Com IA é a seção `#nm-ai`: seletor do assistente (`#as-model`),
+  aviso de dois modelos locais (`#as-model-hint`), conversa (`#as-chat`) com três
+  atalhos, resposta ao vivo (`#as-live`), cartão **Até agora** (`#as-card`) com
+  **Revisar e começar**, caixa de texto com Enviar/Parar e **Recomeçar a conversa**. No
+  formulário, `assistant_draft` e `assistant_params` (ocultos), o aviso
+  "Preenchido pelo assistente" (`#nm-from-ai`) e a linha dos parâmetros (`#nm-params`).
+- `app.js` (seção "assistente de aventura: criação com IA"): `isChatModelName`,
+  `assistantModelOptions` (só modelos de chat, na ordem: o mesmo do narrador, API,
+  outros locais), `assistantModelHint`, `setNewMode`, `restoreAssistantDraft` (o id do
+  rascunho fica no navegador: a conversa volta depois de recarregar),
+  `sendAssistantMessage` (cria o rascunho na primeira mensagem, troca o modelo se mudou,
+  mostra a pergunta na hora), `pollAssistantLive` (400 ms), `stopAssistantReply`,
+  `fillFormFromProposal` (cenário Personalizado sem recompor, todos os campos, modelo,
+  preset, idioma, tradutor, instrução marcada como editada, parâmetros e o rascunho),
+  `proposalSummaryRows` (o resumo), `clearAssistantDraft` (depois de Começar ou
+  Recomeçar). `newStoryBody` leva `assistant_draft` e os parâmetros.
+- `style.css`: seletor Manual | Com IA, balões, cartão (uma coluna em painel estreito).
+- Testes: `tests/test_assistant_ui.py` (6).
+- Conferido no navegador com um assistente falso que escreve devagar (pergunta e depois
+  propõe): seletor sem GPT-2 e com API primeiro (narrador GPT-2); resposta ao vivo com
+  "montando a proposta…"; cartão com os 9 itens; formulário preenchido (Qwen 3.5,
+  qwen35_narrative, instrução, temperatura 0,85, Personalizado); **Começar** cria a
+  aventura com tudo isso e a conversa (4 mensagens) vira a da aventura; em 390×844 a
+  conversa fica legível, sem rolagem lateral, campo com 16 px; a conversa volta depois
+  de recarregar; Parar grava "(Resposta interrompida.)"; Recomeçar apaga o rascunho.
+
+### Pendências conhecidas da etapa 2
+
+- O rascunho de criação é lembrado por aparelho (o id fica no navegador): começar a
+  conversa no PC e continuar no celular não acontece sozinho.
+- Nenhuma conversa com modelo de verdade ainda (etapa 4).
+
+### O plano original da etapa 2
 
 - Manual | Com IA no formulário, seletor só com modelos de chat, conversa, "Até agora",
   preenchimento do formulário com a proposta final.

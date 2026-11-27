@@ -2191,6 +2191,7 @@ async function openNewDialog() {
   }
   onNewBackendChange();
   updateTranslationHint();
+  setNewMode(state.assist.mode); // abre como estava (Manual ou Com IA)
   if (state.newDialogReady) return;
   try {
     state.scenarios = await api("GET", "/api/scenarios");
@@ -2224,6 +2225,9 @@ function newStoryBody(raw) {
     translation_model: (raw.translation_model || "").trim(),
     // só quando o jogador mudou a do preset (ver syncNarratorPrompt)
     ...(raw.system_prompt_changed ? { system_prompt: raw.system_prompt || "" } : {}),
+    // vindos do assistente (Com IA): a conversa vira a da aventura; parâmetros por cima do preset
+    ...(raw.assistant_draft ? { assistant_draft: raw.assistant_draft } : {}),
+    ...(raw.assistant_params ? JSON.parse(raw.assistant_params) : {}),
   };
 }
 
@@ -2284,6 +2288,7 @@ async function startNewStory(event) {
     state.busy = false;
     state.lastTurnIds = new Set(["__new__"]); // anima a primeira geração
     applyPayload(data);
+    if (body.assistant_draft) clearAssistantDraft(); // a conversa agora é a da aventura
     if (data.error) showNotice(data.error, "warn");
     refreshStatus();
   } catch (err) {
@@ -2303,6 +2308,329 @@ async function startNewStory(event) {
       autoFocus(input);
     }
   }
+}
+
+// ---- assistente de aventura: criação com IA (Nova aventura → Com IA) ------------
+// Um modelo de chat conversa com o jogador e devolve uma proposta de aventura,
+// que o servidor já conferiu (modelo, preset, idioma, limites). A proposta
+// preenche o formulário Manual; o jogador revisa e clica Começar, e a conversa
+// vira a do assistente daquela aventura (docs/plano-assistente.md).
+
+const ASSIST_DRAFT_KEY = "aidc.assistantDraft";
+const ASSIST_MODEL_KEY = "aidc.assistantModel";
+const ASSIST_LIVE_MS = 400;
+const LANGUAGE_MODE_LABELS = {
+  en: "inglês direto", direct_pt: "português direto", argos: "português com tradução local (Argos)",
+  llm: "português com tradução por modelo de IA",
+};
+state.assist = { mode: "manual", draft: null, replying: false, liveTimer: null, liveVersion: -1, livePolling: false };
+
+// Modelos que seguem instrução de sistema: fora o GPT-2 do AI Dungeon e os base
+// (a mesma regra do servidor, assistant.is_raw_model).
+function isChatModelName(model) {
+  return !["classic_2019", "modern_base"].includes(suggestPreset(model, "ollama"));
+}
+
+// Modelos para o assistente, na ordem do plano: o mesmo do narrador (se for de
+// chat), depois os de API, depois os outros locais.
+function assistantModelOptions(backends, narrator) {
+  const options = [];
+  for (const b of backends || []) {
+    if (!CHAT_CAPABLE.has(b.id) || !b.configured || !b.reachable) continue;
+    for (const m of b.models) {
+      if (!isChatModelName(m)) continue;
+      options.push({ value: `${b.id}|${m}`, backend: b.id, model: m, label: `${m} — ${backendLabel(b)}`, api: b.id !== "ollama" });
+    }
+  }
+  const rank = (o) => (narrator && o.backend === narrator.backend && o.model === narrator.model ? 0 : o.api ? 1 : 2);
+  return options.map((o, i) => [o, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([o]) => o);
+}
+
+function assistantModelHint(choice, narrator) {
+  if (!choice) return "Nenhum modelo de chat disponível: instale um em Modelos ou configure uma API em Modelos → Provedores.";
+  // O GPT-2 do narrador também ocupa a placa: vale para qualquer narrador local.
+  if (choice.backend === "ollama" && narrator && narrator.backend === "ollama" && narrator.model
+      && narrator.model !== choice.model) {
+    return "Assistente e narrador são modelos locais diferentes: eles disputam a memória da placa de vídeo e a narração "
+      + "pode ficar mais lenta. O mesmo modelo do narrador, ou um por API, evita isso.";
+  }
+  return "";
+}
+
+function assistantChoice() {
+  const value = $("as-model").value;
+  if (!value) return null;
+  const [backend, ...rest] = value.split("|");
+  return { backend, model: rest.join("|") };
+}
+
+function formNarrator() {
+  const form = $("new-form");
+  return { backend: form.elements.backend.value, model: (form.elements.model.value || "").trim() };
+}
+
+function updateAssistantHint() {
+  const hint = assistantModelHint(assistantChoice(), formNarrator());
+  $("as-model-hint").textContent = hint;
+  $("as-model-hint").hidden = !hint;
+}
+
+function fillAssistantModels() {
+  const options = assistantModelOptions(state.backends, formNarrator());
+  const select = $("as-model");
+  const draft = state.assist.draft;
+  const wanted = select.value || (draft ? `${draft.backend}|${draft.model}` : localStorage.getItem(ASSIST_MODEL_KEY));
+  fillOptions(select, options.length ? options.map((o) => [o.value, o.label]) : [["", "nenhum modelo de chat disponível", true]]);
+  if (wanted && options.some((o) => o.value === wanted)) select.value = wanted;
+  updateAssistantHint();
+}
+
+function setNewMode(mode) {
+  state.assist.mode = mode;
+  document.querySelectorAll("[data-new-mode]").forEach((b) => {
+    const on = b.dataset.newMode === mode;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-checked", String(on));
+  });
+  $("nm-ai").hidden = mode !== "ai";
+  $("nm-manual").hidden = mode !== "manual";
+  $("nm-manual-actions").hidden = mode !== "manual";
+  if (mode === "ai") {
+    fillAssistantModels();
+    restoreAssistantDraft();
+  }
+}
+
+// A conversa de criação sobrevive a recarregar a página (o id fica no navegador).
+async function restoreAssistantDraft() {
+  if (state.assist.draft) {
+    renderAssistant();
+    return;
+  }
+  const id = localStorage.getItem(ASSIST_DRAFT_KEY);
+  if (!id) {
+    renderAssistant();
+    return;
+  }
+  try {
+    state.assist.draft = (await api("GET", `/api/assistant/drafts/${id}`)).draft;
+    fillAssistantModels();
+  } catch (err) {
+    if (err.status === 404) localStorage.removeItem(ASSIST_DRAFT_KEY);
+  }
+  renderAssistant();
+}
+
+// Linhas do resumo "Até agora" (o que a proposta define), em português.
+function proposalSummaryRows(proposal, presetLabels = {}) {
+  const body = proposal.new_story || {};
+  const cut = (text, n = 220) => (text && text.length > n ? `${text.slice(0, n).trimEnd()}…` : text || "");
+  const rows = [["Título", body.title || ""]];
+  rows.push(["Narrador", `${body.model} (${body.backend}) · ${presetLabels[body.preset] || body.preset}`]);
+  if (proposal.preset_reason) rows.push(["Por que este preset", proposal.preset_reason]);
+  rows.push(["Idioma", LANGUAGE_MODE_LABELS[proposal.language_mode] || proposal.language_mode]);
+  rows.push(["Instrução do narrador", body.system_prompt ? cut(body.system_prompt, 160) : "a do preset"]);
+  const params = [];
+  const inf = body.inference || {};
+  const gen = body.generation || {};
+  if (inf.temperature != null) params.push(`temperatura ${inf.temperature}`);
+  if (inf.top_p != null) params.push(`top_p ${inf.top_p}`);
+  if (inf.repeat_penalty != null) params.push(`penalidade de repetição ${inf.repeat_penalty}`);
+  if (inf.num_predict != null) params.push(`até ${inf.num_predict} tokens por resposta`);
+  if (gen.min_words != null) params.push(`mínimo de ${gen.min_words} palavras`);
+  if (gen.player_agency) params.push(`Strict Player Agency: ${gen.player_agency}`);
+  if (params.length) rows.push(["Parâmetros", params.join("; ")]);
+  rows.push(["Contexto permanente", cut(body.context)]);
+  if (body.memory) rows.push(["Memória", cut(body.memory)]);
+  rows.push(["Abertura", cut(body.opening)]);
+  return rows.filter(([, value]) => value);
+}
+
+function renderAssistantCard(proposal) {
+  $("as-card").hidden = !proposal;
+  if (!proposal) return;
+  const labels = Object.fromEntries((state.presets || []).map((p) => [p.id, p.label]));
+  const body = $("as-card-body");
+  body.replaceChildren();
+  for (const [label, value] of proposalSummaryRows(proposal, labels)) body.append(el("dt", "", label), el("dd", "", value));
+  $("as-card-state").textContent = "o formulário já está preenchido com esta proposta";
+}
+
+function renderAssistant() {
+  const draft = state.assist.draft;
+  const messages = (draft && draft.messages) || [];
+  const chat = $("as-chat");
+  chat.querySelectorAll(".as-msg").forEach((n) => n.remove());
+  chat.querySelector(".as-intro").hidden = messages.length > 0;
+  chat.querySelector(".as-chips").hidden = messages.length > 0;
+  for (const m of messages) {
+    if (m.role !== "user" && m.role !== "assistant") continue;
+    const node = el("div", `as-msg ${m.role}`, m.content);
+    if (m.proposal) node.append(el("span", "as-tag", "proposta"));
+    chat.append(node);
+  }
+  const latest = [...messages].reverse().find((m) => m.proposal);
+  renderAssistantCard(latest ? latest.proposal : null);
+  const send = $("as-send");
+  send.textContent = state.assist.replying ? "Parar" : "Enviar";
+  send.classList.toggle("stop", state.assist.replying);
+  $("as-input").disabled = state.assist.replying;
+  $("as-model").disabled = state.assist.replying;
+  $("as-reset").hidden = !draft;
+}
+
+function showAssistantError(text) {
+  $("as-error").textContent = text || "";
+  $("as-error").hidden = !text;
+}
+
+// A proposta preenche o formulário Manual (o jogador revisa e começa por lá).
+function fillFormFromProposal(proposal) {
+  const form = $("new-form");
+  const body = proposal.new_story;
+  $("sc-scenario").value = "custom"; // sem recompor: os textos vêm do assistente
+  document.querySelectorAll("[data-scenario-only]").forEach((node) => (node.hidden = true));
+  for (const name of ["title", "context", "opening", "memory"]) form.elements[name].value = body[name] || "";
+  setLanguage(body.language || "en");
+  form.elements.backend.value = body.backend;
+  fillPicker("nm-model", body.backend, body.model);
+  form.elements.preset.value = body.preset;
+  $("nm-language-mode").value = proposal.language_mode;
+  if (body.translation_backend) {
+    form.elements.translation_backend.value = body.translation_backend;
+    fillPicker("nm-tr-model", body.translation_backend, body.translation_model);
+  }
+  form.elements.system_prompt_changed.value = body.system_prompt ? "1" : "";
+  if (body.system_prompt) form.elements.system_prompt.value = body.system_prompt;
+  const params = {};
+  if (body.inference) params.inference = body.inference;
+  if (body.generation) params.generation = body.generation;
+  form.elements.assistant_params.value = Object.keys(params).length ? JSON.stringify(params) : "";
+  form.elements.assistant_draft.value = state.assist.draft ? state.assist.draft.id : "";
+  updateNewModelHint();
+  updateTranslationHint();
+  syncNarratorPrompt();
+  showAssistantParams();
+  $("nm-from-ai").hidden = false;
+}
+
+function showAssistantParams() {
+  const raw = $("new-form").elements.assistant_params.value;
+  const box = $("nm-params");
+  box.hidden = !raw;
+  if (!raw) return;
+  const rows = proposalSummaryRows({ new_story: JSON.parse(raw) }).filter(([label]) => label === "Parâmetros");
+  box.textContent = rows.length ? `Parâmetros escolhidos pelo assistente (por cima do preset): ${rows[0][1]}.` : "";
+  box.hidden = !rows.length;
+}
+
+// Depois de começar a aventura (ou de recomeçar a conversa): nada do rascunho fica no formulário.
+function clearAssistantDraft() {
+  localStorage.removeItem(ASSIST_DRAFT_KEY);
+  state.assist.draft = null;
+  const form = $("new-form");
+  form.elements.assistant_draft.value = "";
+  form.elements.assistant_params.value = "";
+  $("nm-from-ai").hidden = true;
+  $("nm-params").hidden = true;
+  showAssistantError("");
+  renderAssistant();
+}
+
+async function sendAssistantMessage(given) {
+  const text = (given !== undefined ? given : $("as-input").value).trim();
+  if (!text || state.assist.replying) return;
+  const choice = assistantChoice();
+  if (!choice) {
+    showAssistantError("Escolha o modelo do assistente.");
+    return;
+  }
+  localStorage.setItem(ASSIST_MODEL_KEY, $("as-model").value);
+  showAssistantError("");
+  let draft = state.assist.draft;
+  try {
+    if (!draft) {
+      draft = (await api("POST", "/api/assistant/drafts", choice)).draft;
+      localStorage.setItem(ASSIST_DRAFT_KEY, draft.id);
+    } else if (draft.backend !== choice.backend || draft.model !== choice.model) {
+      draft = (await api("PUT", `/api/assistant/drafts/${draft.id}/model`, choice)).draft;
+    }
+  } catch (err) {
+    if (err.status === 404) clearAssistantDraft();
+    showAssistantError(err.message);
+    return;
+  }
+  // A pergunta aparece já; a resposta chega ao vivo (startAssistantLive).
+  state.assist.draft = { ...draft, messages: [...(draft.messages || []), { id: "pending", role: "user", content: text }] };
+  $("as-input").value = "";
+  state.assist.replying = true;
+  renderAssistant();
+  startAssistantLive(draft.id);
+  try {
+    const out = await api("POST", `/api/assistant/drafts/${draft.id}/messages`, { text });
+    state.assist.draft = out.draft;
+    if (out.message.proposal) fillFormFromProposal(out.message.proposal);
+  } catch (err) {
+    state.assist.draft = draft; // sem a pergunta que não foi
+    $("as-input").value = text;
+    if (err.status === 404) clearAssistantDraft();
+    showAssistantError(err.message);
+  } finally {
+    state.assist.replying = false;
+    stopAssistantLive();
+    renderAssistant();
+  }
+}
+
+function startAssistantLive(key) {
+  stopAssistantLive();
+  state.assist.liveVersion = -1;
+  const box = $("as-live");
+  box.textContent = "o assistente está pensando…";
+  box.hidden = false;
+  state.assist.liveTimer = setInterval(() => pollAssistantLive(key), ASSIST_LIVE_MS);
+}
+
+function stopAssistantLive() {
+  clearInterval(state.assist.liveTimer);
+  state.assist.liveTimer = null;
+  $("as-live").hidden = true;
+}
+
+async function pollAssistantLive(key) {
+  if (state.assist.livePolling) return;
+  state.assist.livePolling = true;
+  try {
+    const data = await api("GET", `/api/assistant-live?key=${encodeURIComponent(key)}&v=${state.assist.liveVersion}`);
+    if (!data.unchanged && state.assist.liveTimer) {
+      state.assist.liveVersion = data.version;
+      const box = $("as-live");
+      box.textContent = data.text || "o assistente está pensando…";
+      if (data.note) box.append(el("span", "as-note", ` (${data.note})`));
+    }
+  } catch { /* a próxima consulta tenta de novo */ } finally {
+    state.assist.livePolling = false;
+  }
+}
+
+async function stopAssistantReply() {
+  const draft = state.assist.draft;
+  if (!state.assist.replying || !draft) return;
+  try {
+    await api("POST", "/api/assistant/stop", { key: draft.id });
+  } catch (err) {
+    showAssistantError(err.message);
+  }
+}
+
+async function resetAssistantConversation() {
+  const draft = state.assist.draft;
+  if (!draft || state.assist.replying) return;
+  if (!window.confirm("Apagar esta conversa com o assistente e começar outra? O formulário continua como está.")) return;
+  try {
+    await api("DELETE", `/api/assistant/drafts/${draft.id}`);
+  } catch { /* some do navegador de qualquer jeito */ }
+  clearAssistantDraft();
 }
 
 // ---- depuração --------------------------------------------------------------
@@ -3746,6 +4074,22 @@ function bind() {
   newForm.elements.system_prompt.addEventListener("input", () => {
     newForm.elements.system_prompt_changed.value = "1";
     $("nm-system-actions").hidden = false;
+  });
+  // Nova aventura → Com IA (assistente de aventura)
+  document.querySelectorAll("[data-new-mode]").forEach((b) => b.addEventListener("click", () => setNewMode(b.dataset.newMode)));
+  $("as-model").addEventListener("change", updateAssistantHint);
+  $("as-send").addEventListener("click", () => (state.assist.replying ? stopAssistantReply() : sendAssistantMessage()));
+  $("as-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendAssistantMessage();
+    }
+  });
+  document.querySelectorAll("[data-as-chip]").forEach((b) => b.addEventListener("click", () => sendAssistantMessage(b.dataset.asChip)));
+  $("as-reset").addEventListener("click", resetAssistantConversation);
+  $("as-review").addEventListener("click", () => {
+    setNewMode("manual");
+    $("left-panel").scrollTop = 0;
   });
   $("nm-system-reset").addEventListener("click", () => {
     newForm.elements.system_prompt_changed.value = "";

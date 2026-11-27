@@ -84,6 +84,49 @@
       <dialog id="new-dialog">
         <form id="new-form" method="dialog">
           <div class="dialog-head"><h2>Nova aventura</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
+          <!-- Manual: o formulário de sempre. Com IA: um assistente pergunta e preenche
+               o formulário (docs/plano-assistente.md); o jogador revisa e começa. -->
+          <div class="new-mode" role="radiogroup" aria-label="Como montar a aventura">
+            <button type="button" class="new-mode-btn active" data-new-mode="manual" role="radio" aria-checked="true">Manual</button>
+            <button type="button" class="new-mode-btn" data-new-mode="ai" role="radio" aria-checked="false">Com IA</button>
+          </div>
+
+          <section id="nm-ai" class="nm-ai" hidden aria-label="Montar a aventura com o assistente">
+            <label class="as-model-label">Assistente <small>Um modelo de chat conversa com você e monta a aventura para o narrador.</small>
+              <select id="as-model"></select>
+            </label>
+            <p id="as-model-hint" class="muted small" hidden></p>
+            <div id="as-chat" class="as-chat" aria-live="polite">
+              <p class="as-intro muted">Conte que aventura você quer: gênero, tom, quem você é, como começa. O assistente pergunta o que faltar, escolhe o modelo e o preset do narrador e preenche o formulário para você revisar.</p>
+              <div class="as-chips">
+                <button type="button" class="small-btn" data-as-chip="Me surpreenda: uma aventura curta e misteriosa.">Me surpreenda</button>
+                <button type="button" class="small-btn" data-as-chip="Quero uma fantasia sombria, com um narrador sério.">Fantasia sombria</button>
+                <button type="button" class="small-btn" data-as-chip="Quero jogar em português, uma história de investigação.">Investigação em português</button>
+              </div>
+            </div>
+            <div id="as-live" class="as-msg assistant as-live" hidden></div>
+            <div id="as-card" class="as-card" hidden>
+              <div class="as-card-head">
+                <strong>Até agora</strong>
+                <span id="as-card-state" class="muted small"></span>
+              </div>
+              <dl id="as-card-body" class="as-card-body"></dl>
+              <div class="as-card-actions">
+                <button type="button" class="primary" id="as-review">Revisar e começar</button>
+              </div>
+            </div>
+            <p id="as-error" class="form-error" hidden></p>
+            <div class="as-input">
+              <textarea id="as-input" rows="2" maxlength="4000" placeholder="Escreva para o assistente…" enterkeyhint="send"></textarea>
+              <button type="button" class="primary" id="as-send">Enviar</button>
+            </div>
+            <p class="as-actions">
+              <button type="button" class="small-btn" id="as-reset">Recomeçar a conversa</button>
+            </p>
+          </section>
+
+          <div id="nm-manual">
+          <p id="nm-from-ai" class="notice nm-from-ai" hidden>Preenchido pelo assistente: revise e clique Começar. Dá para editar qualquer campo.</p>
           <div class="scenario-grid">
             <label>Cenário
               <select id="sc-scenario"></select>
@@ -171,8 +214,13 @@
             </div>
             <p class="muted small" id="nm-translation-hint"></p>
           </fieldset>
+          <!-- Vindos do assistente: a conversa vira a da aventura e os parâmetros que ele escolheu. -->
+          <input type="hidden" name="assistant_draft" value="">
+          <input type="hidden" name="assistant_params" value="">
+          <p id="nm-params" class="muted small" hidden></p>
+          </div>
           <p id="new-error" class="form-error" hidden></p>
-          <div class="dialog-actions">
+          <div class="dialog-actions" id="nm-manual-actions">
             <button type="button" id="btn-new-cancel">Cancelar</button>
             <button type="submit" class="primary" id="btn-new-start">Começar</button>
           </div>

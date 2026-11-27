@@ -349,6 +349,63 @@ dialog label.check { flex-direction: row; align-items: flex-start; gap: 0.5rem; 
 dialog label.check input { margin-top: 0.15rem; }
 .scenario-grid input { font-family: var(--mono); font-size: 0.85rem; }
 .scenario-hint { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin: -0.2rem 0 1rem; }
+/* Nova aventura: Manual | Com IA (assistente de aventura). */
+.new-mode { display: flex; margin: -0.2rem 0 1rem; }
+.new-mode-btn { flex: 1; border-radius: 0; margin-left: -1px; }
+.new-mode-btn:first-child { border-radius: 3px 0 0 3px; margin-left: 0; }
+.new-mode-btn:last-child { border-radius: 0 3px 3px 0; }
+.new-mode-btn.active { color: var(--accent); border-color: var(--accent-dim); background: rgba(219, 168, 74, 0.08); position: relative; }
+.nm-ai { font-family: var(--mono); font-size: 0.8rem; }
+.as-intro { font-family: var(--serif); font-size: 0.95rem; line-height: 1.55; margin: 0 0 0.6rem; }
+.as-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.8rem; }
+.as-chat { display: flex; flex-direction: column; gap: 0.6rem; margin: 0.4rem 0 0.6rem; }
+.as-msg {
+  max-width: 92%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-family: var(--serif);
+  font-size: 0.98rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.as-msg.user { align-self: flex-end; border-color: var(--accent-dim); color: var(--text-strong); background: rgba(219, 168, 74, 0.06); }
+.as-msg.assistant { align-self: flex-start; background: var(--bg); }
+.as-live { margin: 0 0 0.6rem; color: var(--text); opacity: 0.85; }
+.as-note { color: var(--muted); font-family: var(--mono); font-size: 0.75rem; }
+.as-tag { display: block; margin-top: 0.4rem; font-family: var(--mono); font-size: 0.7rem; color: var(--accent); text-transform: uppercase; letter-spacing: 0.06em; }
+.as-card { border: 1px solid var(--accent-dim); border-radius: 4px; padding: 0.6rem 0.75rem; margin: 0 0 0.8rem; background: var(--bg); }
+.as-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; color: var(--accent); margin-bottom: 0.4rem; }
+.as-card-head strong { font-weight: normal; white-space: nowrap; }
+.as-card-head span { text-align: right; }
+.as-card-body { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.8rem; margin: 0 0 0.6rem; }
+.as-card-body dt { color: var(--muted); }
+.as-card-body dd { margin: 0; color: var(--text-strong); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--serif); font-size: 0.92rem; }
+.as-card-actions { display: flex; justify-content: flex-end; }
+.as-input { display: flex; gap: 0.5rem; align-items: flex-end; }
+.as-input textarea {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.45rem 0.6rem;
+  font-family: var(--serif);
+  font-size: 1rem;
+  line-height: 1.45;
+  color: var(--text-strong);
+  resize: vertical;
+}
+#as-send.stop { border-color: var(--error); color: var(--error); }
+.as-actions { margin: 0.5rem 0 0; }
+.nm-from-ai { margin: 0 0 0.9rem; }
+@container (max-width: 25rem) {
+  .as-card-body { grid-template-columns: 1fr; }
+}
+
 /* Instrução do narrador na Nova aventura: texto de instrução, como em Configurações. */
 #nm-system-label textarea { font-family: var(--mono); font-size: 0.8rem; line-height: 1.45; }
 .nm-system-actions { margin: -0.4rem 0 0.6rem; }
