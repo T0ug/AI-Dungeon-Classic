@@ -161,15 +161,23 @@ function preservePresetLanguage(body, preset) {
 
 // ---- avisos e estado ocupado ------------------------------------------------
 
+const NOTICE_INFO_MS = 6000;
+let noticeTimer = null;
+
 function showNotice(text, kind = "info") {
   const box = $("notice");
-  box.textContent = text;
+  $("notice-text").textContent = text;
   box.className = `notice ${kind}`;
   box.hidden = false;
   state.waitNotice = false; // outro aviso tomou o lugar do "o jogo está ocupado" (ver mutate)
+  // No celular o aviso ocupa a pouca altura que a história tem: os informativos
+  // somem sozinhos; alertas e erros ficam até o jogador fechar (×).
+  clearTimeout(noticeTimer);
+  if (kind === "info" && phoneScreen.matches) noticeTimer = setTimeout(hideNotice, NOTICE_INFO_MS);
 }
 
 function hideNotice() {
+  clearTimeout(noticeTimer);
   $("notice").hidden = true;
   state.waitNotice = false;
 }
@@ -259,8 +267,10 @@ function renderLiveStory() {
     if (!locked) clearLiveStory();
     return;
   }
-  // Na jogada de outro aparelho, a tela só acompanha o texto se o leitor já estava no fim.
-  const follow = state.busy || nearBottom();
+  // A tela gruda no fim: acompanha o texto só se o leitor já estava lá (a jogada
+  // começa rolando até o fim, em setBusy). Quem subiu para reler não é puxado de
+  // volta a cada pedaço novo; aparece a pílula "novo texto".
+  const follow = nearBottom();
   const { text, thinking, retry } = liveNarration(live);
   const action = live.action;
   const ghost = $("live-ghost");
@@ -318,19 +328,27 @@ function renderLiveStory() {
   if (note) ghost.append(el("p", "live-note", note));
   ghost.hidden = !ghost.childNodes.length;
   if (follow) scrollToEnd();
+  else noteNewText();
 }
 
 function scrollToEnd(force = false) {
   if (!force && !$("autoscroll").checked) return;
   const main = $("main");
   main.scrollTop = main.scrollHeight;
+  $("new-text").hidden = true;
 }
 
 // O leitor está no fim da história (ou perto)? Só então a tela rola sozinha
-// quando o texto novo vem de outro aparelho.
+// com o texto novo (desta página ou de outro aparelho).
 function nearBottom() {
   const main = $("main");
   return main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+}
+
+// Texto novo chegou com o leitor longe do fim: em vez de puxar a tela, mostra a
+// pílula "novo texto", que leva ao fim. Com a Rolagem automática desligada, nada.
+function noteNewText() {
+  if ($("autoscroll").checked && !nearBottom()) $("new-text").hidden = false;
 }
 
 // ---- história ---------------------------------------------------------------
@@ -572,9 +590,25 @@ function openPassageBubble(node, x, y) {
   state.bubbleKey = node.dataset.passage;
   storyEl.querySelectorAll(".passage-active").forEach((n) => n.classList.remove("passage-active"));
   node.classList.add("passage-active");
+  $("tr-bubble-original").hidden = true;
+  $("tr-bubble-tools").hidden = false;
   passageTranslators($("tr-bubble-translator"));
   if (!state.passageBusy && !state.passageBatch) bubbleStatus("");
   updatePassageBubble();
+  $("tr-bubble").hidden = false;
+  placePassageBubble(x, y);
+}
+
+// Modo traduzido, no toque: o original em inglês só existia no title (que só
+// aparece com o mouse). Tocar num parágrafo traduzido mostra o original no balão.
+function openOriginalBubble(node, x, y) {
+  closePassageBubble();
+  node.classList.add("passage-active");
+  state.bubbleOriginal = node.dataset.original;
+  $("tr-bubble-title").textContent = "Texto original (inglês)";
+  $("tr-bubble-original").textContent = node.dataset.original;
+  $("tr-bubble-original").hidden = false;
+  $("tr-bubble-tools").hidden = true;
   $("tr-bubble").hidden = false;
   placePassageBubble(x, y);
 }
@@ -587,6 +621,13 @@ function closePassageBubble() {
 
 function syncPassageBubble() {
   if ($("tr-bubble").hidden) return;
+  if (!$("tr-bubble-original").hidden) {
+    // Balão do original (modo traduzido): segue aberto enquanto o parágrafo existir.
+    const node = [...storyEl.querySelectorAll("[data-original]")].find((n) => n.dataset.original === state.bubbleOriginal);
+    if (node) node.classList.add("passage-active");
+    else closePassageBubble();
+    return;
+  }
   const passage = state.passages.get(state.bubbleKey);
   if (!passage) {
     if (!state.passageBatch) closePassageBubble();
@@ -705,6 +746,7 @@ function renderTranslated() {
     if (unit.key) node.dataset.unitKey = unit.key; // a tradução em andamento aparece aqui
     if (ids.some((id) => byId[id] && byId[id].edited)) node.classList.add("is-edited");
     node.title = unit.en; // passe o mouse para ver o original
+    if (unit.pt != null && unit.pt !== unit.en) node.dataset.original = unit.en; // no toque: tocar mostra o original
     for (const id of ids) {
       if (id === "opening") continue;
       fresh.add(id);
@@ -815,6 +857,8 @@ function showTranslationProgress(key, text) {
 
 function applyPayload(data) {
   const previousId = state.story && state.story.id;
+  // Outra aventura (ou a primeira) abre no fim; a mesma só rola se o leitor estava lá.
+  const follow = !previousId || previousId !== (data.story && data.story.id) || nearBottom();
   state.story = data.story;
   if (previousId !== (state.story && state.story.id)) {
     // Memória e Editar pertencem a uma aventura: não podem salvar na próxima.
@@ -837,7 +881,8 @@ function applyPayload(data) {
   fillQuickbar();
   refreshContext();
   setBusy(state.busy);
-  scrollToEnd();
+  if (follow) scrollToEnd();
+  else noteNewText();
 }
 
 // Executa uma chamada que muda a história, cuidando do estado ocupado.
@@ -917,7 +962,7 @@ async function generate(kind) {
   try {
     await mutate(request, { keepInput: kind !== "act" });
   } catch { /* aviso já exibido */ }
-  input.focus();
+  autoFocus(input);
 }
 
 // Botão Parar: o servidor interrompe a geração; a resposta da jogada chega em
@@ -955,7 +1000,9 @@ function setMode(mode) {
     b.setAttribute("aria-checked", String(active));
   });
   input.placeholder = PLACEHOLDERS[inputLanguage()][mode];
-  input.focus();
+  // No modo Story o Enter do teclado de celular quebra a linha (ver bind).
+  input.setAttribute("enterkeyhint", mode === "story" ? "enter" : "send");
+  autoFocus(input);
 }
 
 function autosize() {
@@ -971,7 +1018,7 @@ function toggleEditing(force) {
   storyEl.classList.toggle("editing", state.editing);
   closePassageBubble();
   renderStory(); // a edição mostra sempre o texto original
-  if (state.editing) showNotice("Modo de edição: clique num trecho da história para alterá-lo.");
+  if (state.editing) showNotice(`Modo de edição: ${coarsePointer.matches ? "toque" : "clique"} num trecho da história para alterá-lo.`);
   else hideNotice();
 }
 
@@ -1079,7 +1126,7 @@ function openEditDialog(key) {
   $("edit-error").hidden = true;
   showView("edit-dialog");
   const first = target.kind === "turn" && !target.hasAction ? form.elements.result : form.elements.action;
-  first.focus();
+  autoFocus(first);
 }
 
 async function saveEdit(event) {
@@ -1207,7 +1254,7 @@ async function openMemoryDialog() {
     form.elements[`${name}_language`].disabled = translate;
   }
   showView("memory-dialog");
-  form.elements.memory.focus();
+  autoFocus(form.elements.memory);
   showTokenInfo($("memory-tokens"));
   const submit = form.querySelector('[type="submit"]');
   submit.disabled = true;
@@ -2221,7 +2268,7 @@ async function startNewStory(event) {
       state.pending = null;
       state.recovery = null;
       setBusy(false);
-      input.focus();
+      autoFocus(input);
     }
   }
 }
@@ -2399,7 +2446,21 @@ const VIEW_BUTTONS = {
   "remote-panel": "btn-remote",
 };
 const narrowScreen = window.matchMedia("(max-width: 1100px)");
+// As mesmas consultas do style.css ("celular e toque"): o JS e o CSS nunca se desencontram.
+const phoneScreen = window.matchMedia("(max-width: 560px)");
+const coarsePointer = window.matchMedia("(pointer: coarse)");
 state.panelView = { left: PANELS.left.home, right: PANELS.right.home };
+
+// Celular ou tablet: folhas que o gesto de voltar fecha, balão de tradução embaixo...
+function touchLayout() {
+  return phoneScreen.matches || coarsePointer.matches;
+}
+
+// Foco dado pelo código (depois de uma jogada, ao trocar de modo, ao abrir um
+// formulário). No toque, cada foco desses subiria o teclado por cima da narração.
+function autoFocus(node) {
+  if (node && !coarsePointer.matches) node.focus();
+}
 
 function sideOf(view) {
   return PANELS.left.views.includes(view) ? "left" : "right";
@@ -2438,6 +2499,12 @@ function showView(view, { open = true } = {}) {
     node.hidden = false;
   }
   $(panel.el).classList.toggle("open", open && narrowScreen.matches);
+  if (open && narrowScreen.matches) {
+    // Uma camada por vez: a do outro lado cobria esta (ou era coberta por ela).
+    // O que estava aberto lá continua lá, só fica escondido.
+    $(PANELS[side === "left" ? "right" : "left"].el).classList.remove("open");
+    closeSheets();
+  }
   if (changed) $(panel.el).scrollTop = 0;
   updatePanelButtons();
   if (view === "reasoning-panel") {
@@ -2498,6 +2565,113 @@ function onPanelDialogClosed(view) {
   if (state.panelView[side] !== view) return; // outra vista já tomou o lugar
   $(PANELS[side].el).classList.remove("open");
   showView(PANELS[side].home, { open: false });
+}
+
+// ---- celular: menu, folhas e o gesto de voltar -------------------------------------
+// Até 560 px, os botões do topo ficam num Menu e as opções da caixa de texto numa
+// folha Opções. Os controles são os mesmos do desktop: o menu só clica neles, e
+// as opções são levadas para a folha (com os mesmos ids e eventos).
+
+const SHEETS = ["menu-sheet", "options-sheet"];
+state.ignorePop = false; // o próximo popstate é o nosso history.back(), não o gesto do jogador
+
+function openSheet(id) {
+  for (const panel of Object.values(PANELS)) $(panel.el).classList.remove("open");
+  updatePanelButtons();
+  for (const other of SHEETS) $(other).hidden = other !== id;
+  $("btn-menu").setAttribute("aria-expanded", String(id === "menu-sheet"));
+  if (id === "menu-sheet") refreshMenu();
+  $(id).scrollTop = 0;
+}
+
+function closeSheets() {
+  for (const id of SHEETS) $(id).hidden = true;
+  $("btn-menu").setAttribute("aria-expanded", "false");
+}
+
+// Os itens do menu acompanham os botões do topo: travados juntos, marcados juntos.
+function refreshMenu() {
+  document.querySelectorAll("#menu-sheet [data-menu]").forEach((item) => {
+    const target = $(item.dataset.menu);
+    if (!target) return;
+    item.disabled = target.disabled;
+    item.setAttribute("aria-pressed", target.getAttribute("aria-pressed") || "false");
+  });
+}
+
+function onMenuItem(item) {
+  const target = item.dataset.menu;
+  if (target === "options") {
+    openSheet("options-sheet");
+    return;
+  }
+  closeSheets();
+  $(target).click(); // o mesmo caminho do botão do topo (toggleView e o formulário dele)
+}
+
+// As opções que ficam ao lado das ações do turno (e a barra rápida) não cabem no
+// celular: lá elas vão para a folha Opções; numa tela larga, voltam ao lugar.
+function placeComposerOptions() {
+  if (!state.optionSlots) {
+    const nodes = [$("raw-baseline").closest("label"), $("original-toggle"), $("autoscroll").closest("label"), $("quickbar")];
+    state.optionSlots = nodes.map((node) => {
+      const mark = document.createComment(" lugar de uma opção no desktop ");
+      node.before(mark);
+      return [node, mark];
+    });
+  }
+  // Só move o que está no lugar errado: mover um nó tira o foco de quem está nele.
+  for (const [node, mark] of state.optionSlots) {
+    if (phoneScreen.matches && node.parentElement !== $("options-body")) $("options-body").append(node);
+    else if (!phoneScreen.matches && mark.nextSibling !== node) mark.after(node);
+  }
+  if (!phoneScreen.matches) closeSheets();
+}
+
+// Alguma camada (painel ou folha) cobre a história?
+function layerOpen() {
+  return Object.values(PANELS).some((panel) => $(panel.el).classList.contains("open"))
+    || SHEETS.some((id) => !$(id).hidden);
+}
+
+function closeLayers() {
+  closeSheets();
+  for (const panel of Object.values(PANELS)) $(panel.el).classList.remove("open");
+  updatePanelButtons();
+}
+
+// No celular, o gesto (ou botão) de voltar do Android fecha a folha aberta em vez
+// de sair da página: com uma camada aberta existe uma entrada a mais no histórico,
+// e só uma, por mais folhas que se abram em seguida.
+function syncLayerHistory() {
+  if (!touchLayout()) return;
+  const marked = Boolean(history.state && history.state.aidcLayer);
+  const open = layerOpen();
+  if (open && !marked) history.pushState({ aidcLayer: true }, "");
+  else if (!open && marked) {
+    state.ignorePop = true; // fechada pelo × ou pelo botão: tira a entrada que sobrou
+    history.back();
+  }
+}
+
+function onPopState() {
+  if (state.ignorePop) {
+    state.ignorePop = false;
+    syncLayerHistory(); // outra folha abriu antes de o history.back() terminar: marca de novo
+    return;
+  }
+  if (layerOpen()) closeLayers();
+}
+
+// Altura visível da página (sem o teclado do celular, no iOS) em --app-h. Quem
+// estava no fim da história continua no fim quando o teclado abre ou fecha.
+function syncAppHeight() {
+  const view = window.visualViewport;
+  const height = Math.round(view ? view.height : window.innerHeight);
+  const follow = nearBottom();
+  document.documentElement.style.setProperty("--app-h", `${height}px`);
+  if (touchLayout() && window.scrollY) window.scrollTo(0, 0); // o iOS empurra a página para cima
+  if (follow) $("main").scrollTop = $("main").scrollHeight;
 }
 
 // ---- modo remoto (painel Remoto, à direita) --------------------------------------
@@ -3041,7 +3215,7 @@ function setRemoteBusy(on) {
 
 // Devolve o cursor à caixa de texto que a jogada do outro aparelho travou.
 function restoreInput() {
-  if (state.refocusInput && !input.disabled) input.focus();
+  if (state.refocusInput && !input.disabled) autoFocus(input);
   state.refocusInput = false;
 }
 
@@ -3166,7 +3340,10 @@ function applyRemoteStory(data) {
   refreshContext();
   setBusy(state.busy);
   if (follow) scrollToEnd();
-  else main.scrollTop = top;
+  else {
+    main.scrollTop = top;
+    noteNewText();
+  }
   const open = ["memory-dialog", "edit-dialog"].filter((view) => $(view).open);
   for (const view of open) formStale(view, `${STALE_TEXT} Este formulário continua com o que você digitou.`);
   if (open.length) showNotice(`${STALE_TEXT} O formulário aberto continua com o que você digitou.`, "warn");
@@ -3367,12 +3544,27 @@ function bind() {
     stopGeneration();
   });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      generate("act");
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (coarsePointer.matches) {
+      // Teclado de celular não tem Shift+Enter: no modo Story o Enter quebra a linha.
+      if (state.mode === "story") return;
+      // Enter com a caixa vazia não manda Continuar sem querer (o botão » manda).
+      if (!input.value.trim()) {
+        e.preventDefault();
+        return;
+      }
     }
+    e.preventDefault();
+    generate("act");
   });
   input.addEventListener("input", autosize);
+  // Celular com o teclado aberto: a linha das ações some (CSS .composer.typing). A
+  // saída espera um pouco: tocar em Enviar tira o foco antes de o clique chegar.
+  const composer = $("action-form").closest(".composer");
+  input.addEventListener("focus", () => composer.classList.add("typing"));
+  input.addEventListener("blur", () => setTimeout(() => {
+    if (document.activeElement !== input) composer.classList.remove("typing");
+  }, 200));
   $("btn-continue").addEventListener("click", () => generate("continue"));
   $("btn-retry").addEventListener("click", () => generate("retry"));
   $("btn-undo").addEventListener("click", undo);
@@ -3383,7 +3575,9 @@ function bind() {
     if (window.getSelection && String(window.getSelection()).length) return; // estava selecionando texto
     if (!state.editing) {
       const passage = e.target.closest("[data-passage]");
+      const original = !passage && touchLayout() && e.target.closest("[data-original]");
       if (passage) openPassageBubble(passage, e.clientX, e.clientY);
+      else if (original) openOriginalBubble(original, e.clientX, e.clientY);
       return;
     }
     const target = e.target.closest("[data-turn], [data-edit]");
@@ -3396,9 +3590,14 @@ function bind() {
   $("tr-bubble-translator").addEventListener("change", (e) => localStorage.setItem(PASSAGE_TRANSLATOR_KEY, e.target.value));
   document.addEventListener("click", (e) => {
     if ($("tr-bubble").hidden || $("tr-bubble").contains(e.target) || e.target.closest("[data-passage]")) return;
+    if (touchLayout() && e.target.closest("[data-original]")) return; // abriu o original agora mesmo
     closePassageBubble();
   });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && SHEETS.some((id) => !$(id).hidden)) {
+      closeSheets();
+      return;
+    }
     if (e.key === "Escape" && $("tr-bubble").hidden) {
       // Esc fecha o formulário aberto num painel (como fechava o antigo diálogo)
       const form = document.activeElement && document.activeElement.closest(".side-panel dialog[open]");
@@ -3410,6 +3609,15 @@ function bind() {
   $("main").addEventListener("wheel", () => {
     if (!$("tr-bubble").hidden && !state.passageBatch) closePassageBubble();
   }, { passive: true });
+  // No celular, arrastar a história com o dedo é a rolagem do jogador.
+  $("main").addEventListener("touchmove", () => {
+    if (!$("tr-bubble").hidden && !state.passageBatch) closePassageBubble();
+  }, { passive: true });
+  // Chegou ao fim (rolando ou pela pílula): a pílula "novo texto" some.
+  $("main").addEventListener("scroll", () => {
+    if (!$("new-text").hidden && nearBottom()) $("new-text").hidden = true;
+  }, { passive: true });
+  $("new-text").addEventListener("click", () => scrollToEnd(true));
   $("edit-form").addEventListener("submit", saveEdit);
 
   $("btn-memory").addEventListener("click", () => toggleView("memory-dialog", openMemoryDialog));
@@ -3515,6 +3723,33 @@ function bind() {
     }
     updatePanelButtons();
   });
+
+  // Celular: Menu, Opções, avisos com × e o gesto de voltar.
+  $("btn-menu").addEventListener("click", () => {
+    if ($("menu-sheet").hidden) openSheet("menu-sheet");
+    else closeSheets();
+  });
+  document.querySelectorAll("#menu-sheet [data-menu]").forEach((item) => item.addEventListener("click", () => onMenuItem(item)));
+  document.querySelectorAll("[data-sheet-close]").forEach((b) => b.addEventListener("click", closeSheets));
+  $("notice-close").addEventListener("click", hideNotice);
+  $("notice-text").addEventListener("click", () => {
+    if (phoneScreen.matches) $("notice").classList.toggle("expanded"); // o aviso cortado em três linhas
+  });
+  // O ponto de status só tinha o title (que no toque não aparece): tocar nele mostra a mensagem.
+  $("status").addEventListener("click", () => {
+    if (touchLayout()) showNotice($("status").title || $("status-text").textContent);
+  });
+  phoneScreen.addEventListener("change", placeComposerOptions);
+  window.addEventListener("popstate", onPopState);
+  const layers = new MutationObserver(syncLayerHistory);
+  for (const id of [PANELS.left.el, PANELS.right.el]) layers.observe($(id), { attributes: true, attributeFilter: ["class"] });
+  for (const id of SHEETS) layers.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncAppHeight);
+    window.visualViewport.addEventListener("scroll", syncAppHeight);
+  }
+  window.addEventListener("resize", syncAppHeight);
+
   for (const id of ["memory-form", "edit-form"]) $(id).addEventListener("input", () => { $(id).dataset.dirty = "1"; });
   const topbar = document.querySelector(".topbar");
   const syncTopbar = () => document.documentElement.style.setProperty("--topbar-h", `${topbar.offsetHeight}px`);
@@ -3620,7 +3855,12 @@ async function loadInitialStory() {
 }
 
 async function init() {
+  // Recarregar a página mantém o history.state: uma marca de folha aberta que sobrou
+  // (ver syncLayerHistory) faria o próximo "voltar" sair da página.
+  if (history.state && history.state.aidcLayer) history.replaceState(null, "");
   bind();
+  placeComposerOptions();
+  syncAppHeight();
   setBusy(false);
   // Antes do resto: num aparelho remoto, o que é só do PC nem chega a aparecer.
   await detectRemoteClient();
@@ -3643,7 +3883,7 @@ async function init() {
     if (state.panelView[side] === PANELS[side].home) showView(PANELS[side].home, { open: false });
   }
   setBusy(false);
-  input.focus();
+  autoFocus(input);
   syncTick(); // daqui em diante a página acompanha os outros aparelhos
 }
 

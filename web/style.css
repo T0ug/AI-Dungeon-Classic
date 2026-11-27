@@ -47,11 +47,11 @@ button {
   cursor: pointer;
   color: var(--text);
 }
-button:hover:not(:disabled) { border-color: var(--accent-dim); color: var(--text-strong); }
+@media (hover: hover) { button:hover:not(:disabled) { border-color: var(--accent-dim); color: var(--text-strong); } }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 button:disabled { opacity: 0.4; cursor: default; }
 button.primary { border-color: var(--accent-dim); color: var(--accent); }
-button.primary:hover:not(:disabled) { background: rgba(219, 168, 74, 0.08); }
+@media (hover: hover) { button.primary:hover:not(:disabled) { background: rgba(219, 168, 74, 0.08); } }
 
 .muted { color: var(--muted); }
 .small { font-size: 0.8rem; }
@@ -125,7 +125,7 @@ button.primary:hover:not(:disabled) { background: rgba(219, 168, 74, 0.08); }
 /* ---- tradução sob demanda (clicar num trecho) ---- */
 
 .story:not(.editing) [data-passage] { cursor: pointer; border-radius: 2px; transition: background 0.15s; }
-.story:not(.editing) [data-passage]:hover { background: rgba(219, 168, 74, 0.05); }
+@media (hover: hover) { .story:not(.editing) [data-passage]:hover { background: rgba(219, 168, 74, 0.05); } }
 .story [data-passage].passage-active { background: rgba(219, 168, 74, 0.09); }
 .story .translated { border-left: 2px solid var(--accent-dim); padding-left: 0.6rem; margin-left: -0.8rem; }
 .story .translated.loading, .story [data-passage].loading { opacity: 0.55; }
@@ -146,7 +146,7 @@ button.primary:hover:not(:disabled) { background: rgba(219, 168, 74, 0.08); }
 }
 .tr-bubble-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; color: var(--accent); }
 .tr-bubble-head button { border: 0; background: none; color: var(--muted); font-size: 1.1rem; line-height: 1; padding: 0 0.2rem; }
-.tr-bubble-head button:hover { color: var(--text-strong); }
+@media (hover: hover) { .tr-bubble-head button:hover { color: var(--text-strong); } }
 .tr-bubble-field { display: flex; flex-direction: column; gap: 0.25rem; color: var(--muted); }
 .tr-bubble-field select { width: 100%; }
 .tr-bubble-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.6rem; }
@@ -353,9 +353,11 @@ dialog label.check input { margin-top: 0.15rem; }
 /* edição */
 #btn-edit[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-dim); background: rgba(219, 168, 74, 0.08); }
 .story.editing [data-turn], .story.editing [data-edit] { cursor: pointer; border-radius: 2px; transition: background 0.15s; }
-.story.editing [data-turn]:hover, .story.editing [data-edit]:hover {
-  background: rgba(219, 168, 74, 0.1);
-  outline: 1px dashed var(--accent-dim);
+@media (hover: hover) {
+  .story.editing [data-turn]:hover, .story.editing [data-edit]:hover {
+    background: rgba(219, 168, 74, 0.1);
+    outline: 1px dashed var(--accent-dim);
+  }
 }
 .story .is-edited { text-decoration: underline dotted rgba(219, 168, 74, 0.35); text-underline-offset: 0.3em; }
 .edit-after { border: 1px solid var(--line); border-radius: 3px; padding: 0.5rem 0.75rem; margin: 0 0 0.75rem; }
@@ -366,7 +368,7 @@ dialog label.radio { flex-direction: row; align-items: center; gap: 0.5rem; marg
 .load-list { list-style: none; margin: 0 0 1rem; padding: 0; max-height: 50vh; overflow-y: auto; border-top: 1px solid var(--line); }
 .load-list li { border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 0.5rem; }
 .load-list button.del-btn { flex: none; margin-right: 0.25rem; padding: 0.2rem 0.55rem; font-size: 0.72rem; color: var(--muted); }
-.load-list button.del-btn:hover:not(:disabled) { color: var(--error); border-color: var(--error); }
+@media (hover: hover) { .load-list button.del-btn:hover:not(:disabled) { color: var(--error); border-color: var(--error); } }
 .load-list button.open-btn {
   flex: 1;
   min-width: 0;
@@ -380,7 +382,7 @@ dialog label.radio { flex-direction: row; align-items: center; gap: 0.5rem; marg
   font-family: var(--serif);
   font-size: 1rem;
 }
-.load-list button.open-btn:hover { background: rgba(219, 168, 74, 0.06); }
+@media (hover: hover) { .load-list button.open-btn:hover { background: rgba(219, 168, 74, 0.06); } }
 
 /* troca rápida de modelo e tradutor, embaixo da caixa de texto */
 .quickbar { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem 1rem; margin-top: 0.5rem; }
@@ -396,7 +398,7 @@ dialog label.radio { flex-direction: row; align-items: center; gap: 0.5rem; marg
   font-size: 0.75rem;
   min-width: 0;
 }
-.quickbar select:hover:not(:disabled) { border-color: var(--accent-dim); }
+@media (hover: hover) { .quickbar select:hover:not(:disabled) { border-color: var(--accent-dim); } }
 @media (max-width: 560px) { .quickbar { grid-template-columns: 1fr; } }
 .load-list .meta { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
 .load-list .current { color: var(--accent); }
@@ -411,7 +413,7 @@ dialog label.radio { flex-direction: row; align-items: center; gap: 0.5rem; marg
   color: var(--text);
   text-decoration: none;
 }
-.button-link:hover { border-color: var(--accent-dim); color: var(--text-strong); }
+@media (hover: hover) { .button-link:hover { border-color: var(--accent-dim); color: var(--text-strong); } }
 
 .dbg-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
 
@@ -584,16 +586,7 @@ label.remote-switch { font-size: 0.85rem; color: var(--text-strong); margin: 0.2
   .status #status-text { display: none; }
 }
 
-@media (max-width: 560px) {
-  body { font-size: 16px; }
-  .topbar { flex-wrap: wrap; gap: 0.5rem; padding: 0.5rem 0.75rem; }
-  .story-title { order: 3; flex-basis: 100%; }
-  .main { padding: 1.5rem 0.9rem; }
-  .composer { padding: 0.6rem 0.75rem 0.75rem; }
-  .turn-actions label.check { display: none; }
-  .settings fieldset { grid-template-columns: 1fr; }
-  .scenario-grid, .scenario-grid.three { grid-template-columns: 1fr; }
-}
+/* O layout de celular (até 560 px) está no fim do arquivo, em "celular e toque". */
 
 /* ---- painéis laterais ---- */
 
@@ -706,14 +699,198 @@ label.remote-switch { font-size: 0.85rem; color: var(--text-strong); margin: 0.2
   -webkit-user-select: none;
 }
 .story .versions .ver-btn { border: 0; padding: 0 0.3rem; font-size: 0.9rem; line-height: 1.2; color: var(--accent-dim); }
-.story .versions .ver-btn:hover:not(:disabled) { color: var(--accent); }
+@media (hover: hover) { .story .versions .ver-btn:hover:not(:disabled) { color: var(--accent); } }
 .story .versions .ver-btn:disabled { opacity: 0.3; }
 .story .versions .ver-count { min-width: 2.2em; text-align: center; }
 /* ---- botão Parar (Enviar durante a geração) ---- */
 #btn-send.stop { border-color: var(--error); color: var(--error); }
-#btn-send.stop:hover:not(:disabled) { background: rgba(220, 122, 108, 0.1); }
+@media (hover: hover) { #btn-send.stop:hover:not(:disabled) { background: rgba(220, 122, 108, 0.1); } }
 
 /* ---- tradução sendo escrita (TranslateGemma em tempo real) ---- */
 .story .translating { opacity: 1; font-style: normal; }
 .story .translating .tr-progress { color: var(--text); }
 .story .translating .tr-progress::after { content: " ▌"; color: var(--accent); animation: blink 1s steps(1) infinite; }
+
+/* ==== celular e toque ====================================================
+   O desktop (tela larga e mouse) fica como sempre foi: tudo daqui para baixo
+   vale só até 560 px de largura, com dedo (pointer: coarse) ou sem hover.
+   O app.js usa as mesmas consultas (phoneScreen e coarsePointer). */
+
+/* Só existem no celular; no desktop nem aparecem. */
+.phone-only { display: none; }
+.label-short { display: none; }
+
+/* Texto novo chegou longe do fim: uma pílula acima da caixa de texto, sem mexer no layout. */
+.center { position: relative; }
+.new-text {
+  align-self: center;
+  position: relative;
+  top: -2.6rem;
+  height: 2rem;
+  margin-bottom: -2rem;
+  z-index: 5;
+  border-color: var(--accent-dim);
+  border-radius: 1rem;
+  background: var(--bg-raised);
+  color: var(--accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+
+/* Folhas de tela cheia do celular: Menu e Opções. */
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-raised);
+  padding: 0 calc(1rem + env(safe-area-inset-right)) calc(1.5rem + env(safe-area-inset-bottom)) calc(1rem + env(safe-area-inset-left));
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+.sheet-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: calc(0.4rem + env(safe-area-inset-top)) 0 0.4rem;
+  margin-bottom: 0.5rem;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--line);
+}
+.menu-list { display: flex; flex-direction: column; }
+.menu-list button {
+  min-height: 48px;
+  padding: 0.85rem 0.25rem;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  text-align: left;
+  font-size: 0.95rem;
+}
+.menu-list button[aria-pressed="true"] { color: var(--accent); }
+.options-body { display: flex; flex-direction: column; gap: 0.75rem; }
+.options-body label.check { margin: 0 !important; font-size: 0.9rem; }
+.options-body .quickbar { grid-template-columns: 1fr; gap: 0.75rem; margin: 0; }
+.options-body .quickbar label { flex-direction: column; align-items: stretch; gap: 0.3rem; font-size: 0.8rem; }
+
+/* Modo traduzido, no toque: o original em inglês dentro do balão. */
+.tr-bubble-original { margin: 0; font-family: var(--serif); font-size: 1rem; line-height: 1.6; color: var(--text); white-space: pre-wrap; max-height: 40vh; overflow-y: auto; user-select: text; -webkit-user-select: text; }
+.story [data-original].passage-active { background: rgba(219, 168, 74, 0.09); }
+
+/* Altura certa com o teclado aberto: no iOS ele não encolhe o layout, só o visualViewport
+   (o app.js põe a altura visível em --app-h). */
+@media (max-width: 560px), (pointer: coarse) {
+  @supports (height: 100dvh) {
+    body { height: var(--app-h, 100dvh); }
+  }
+  /* Fonte de 16 px ou mais: abaixo disso o iOS dá zoom em todo campo que recebe o foco. */
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; }
+  .main, .side-panel { overscroll-behavior: contain; }
+}
+
+@media (max-width: 560px) {
+  /* A coluna implícita (auto) cresceria até o conteúdo mínimo de uma linha que não
+     quebra e empurraria a página para fora da tela. */
+  body { font-size: 16px; grid-template-columns: minmax(0, 1fr); }
+  .phone-only { display: inline-flex; align-items: center; justify-content: center; }
+  .label-long { display: none; }
+  .label-short { display: inline; }
+
+  /* Topo numa linha só: título da aventura (ou o nome do jogo), status e Menu. */
+  .topbar {
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+    padding: calc(0.35rem + env(safe-area-inset-top)) calc(0.75rem + env(safe-area-inset-right)) 0.35rem calc(0.75rem + env(safe-area-inset-left));
+  }
+  .topbar:has(#story-title:not(:empty)) .brand { display: none; }
+  .story-title { flex: 1; color: var(--text-strong); font-size: 0.85rem; }
+  .top-actions { flex-wrap: nowrap; gap: 0.25rem; }
+  .top-actions > button:not(#btn-menu) { display: none; }
+  .status { margin: 0; min-width: 44px; min-height: 44px; justify-content: center; cursor: pointer; }
+  .status i { width: 10px; height: 10px; }
+
+  .main { padding: 1.25rem calc(0.9rem + env(safe-area-inset-right)) 1.5rem calc(0.9rem + env(safe-area-inset-left)); }
+  .story .narr { font-size: 1.08rem; }
+
+  /* Caixa de texto: linha 1 com Do/Say/Story e as ações do turno, linha 2 com o campo e Enviar. */
+  .composer { padding: 0.45rem calc(0.6rem + env(safe-area-inset-right)) calc(0.5rem + env(safe-area-inset-bottom)) calc(0.6rem + env(safe-area-inset-left)); }
+  .controls { flex-wrap: nowrap; gap: 0.4rem; margin-bottom: 0.45rem; }
+  .modes { flex: none; }
+  .modes .mode { min-width: 44px; padding-inline: 0.5rem; }
+  .turn-actions { flex: 1; flex-wrap: nowrap; justify-content: flex-end; gap: 0.25rem; min-width: 0; }
+  .turn-actions button { flex: 1 1 0; min-width: 44px; max-width: 3.6rem; padding-inline: 0; font-family: var(--serif); font-size: 1.15rem; line-height: 1; }
+  .options-legend { margin: 0 0 0.9rem; }
+  /* Com o teclado aberto, a história precisa do espaço: some a linha das ações. */
+  .composer.typing .controls { display: none; }
+  .input-row { padding: 0.35rem 0.35rem 0.35rem 0.6rem; align-items: flex-end; }
+  .input-row textarea { max-height: 6rem; }
+  /* O exemplo do campo vazio quebraria em duas linhas e mostraria uma barra de rolagem. */
+  .input-row textarea:placeholder-shown { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .prompt-mark { align-self: center; line-height: 1; }
+
+  /* Avisos curtos, com ×: no máximo três linhas (tocar no texto mostra o resto). */
+  .notice:not(.other-story) { display: flex; align-items: flex-start; gap: 0.4rem; padding-right: 0; }
+  .notice-text { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .notice.expanded .notice-text { display: block; }
+  .notice-close { margin: -0.45rem 0; color: inherit; }
+
+  .settings fieldset { grid-template-columns: 1fr; }
+  .scenario-grid, .scenario-grid.three { grid-template-columns: 1fr; }
+
+  /* Painéis viram folhas de tela cheia, uma por vez, com o cabeçalho fixo. */
+  .side-panel {
+    top: 0;
+    left: 0;
+    right: 0;
+    width: auto;
+    z-index: 30;
+    box-shadow: none;
+    padding: 0 calc(1rem + env(safe-area-inset-right)) calc(1.5rem + env(safe-area-inset-bottom)) calc(1rem + env(safe-area-inset-left));
+  }
+  .side-panel .debug-head, .side-panel .dialog-head { padding-top: calc(0.4rem + env(safe-area-inset-top)); padding-bottom: 0.4rem; }
+  .side-panel .dialog-actions {
+    bottom: calc(-1.5rem - env(safe-area-inset-bottom));
+    margin-bottom: calc(-1.5rem - env(safe-area-inset-bottom));
+    padding-bottom: calc(0.6rem + env(safe-area-inset-bottom));
+  }
+
+  /* Balão de tradução: folha presa embaixo, na largura toda (o JS ainda põe top/left). */
+  .tr-bubble {
+    top: auto !important;
+    left: 0 !important;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 70vh;
+    overflow-y: auto;
+    z-index: 25;
+    border-radius: 0;
+    border-width: 2px 0 0;
+    padding: 0.6rem calc(1rem + env(safe-area-inset-right)) calc(0.8rem + env(safe-area-inset-bottom)) calc(1rem + env(safe-area-inset-left));
+    font-size: 0.85rem;
+  }
+}
+
+/* Dedo: alvos de pelo menos 44 px e um retorno visível ao tocar (sem o realce azul do navegador). */
+@media (pointer: coarse) {
+  * { -webkit-tap-highlight-color: transparent; }
+  button, .button-link, .small-btn, .tab { min-height: 44px; }
+  button.icon, .panel-close, .sheet-close, .notice-close, .tr-bubble-head button { min-width: 44px; min-height: 44px; }
+  .button-link { display: inline-flex; align-items: center; }
+  button:active:not(:disabled), .button-link:active { background: rgba(219, 168, 74, 0.12); border-color: var(--accent-dim); }
+  label.check, label.radio { min-height: 44px; }
+  input[type="checkbox"], input[type="radio"] { width: 1.25rem; height: 1.25rem; }
+  .load-list button.del-btn { min-width: 44px; padding-inline: 0.8rem; }
+  .story:not(.editing) [data-passage]:active, .story:not(.editing) [data-original]:active { background: rgba(219, 168, 74, 0.08); }
+  /* As setas de versão ganham uma linha própria, longe do texto que abre a tradução. */
+  .story .versions { display: flex; gap: 0.35rem; margin: 0.4rem 0 0; font-size: 0.8rem; }
+  .story .versions .ver-btn { min-width: 44px; min-height: 44px; border: 1px solid var(--line); font-size: 1.2rem; }
+}
+
+/* Sem hover, o modo de edição mostra de cara o que dá para tocar. */
+@media (hover: none) {
+  .story.editing [data-turn], .story.editing [data-edit] { outline: 1px dashed var(--accent-dim); outline-offset: 1px; }
+}

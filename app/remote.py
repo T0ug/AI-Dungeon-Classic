@@ -427,7 +427,7 @@ _SEG = r"[^/]+"
 _REMOTE_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = tuple(
     (frozenset(methods.split()), re.compile(pattern)) for methods, pattern in (
         ("GET", r"/"),
-        ("GET", r"/favicon\.ico"),
+        ("GET", r"/(favicon\.ico|icon\.png)"),
         ("GET", r"/static/.+"),
         ("GET", r"/api/(status|live|translate-live|backends|presets|scenarios|translators|models|remote-client|sync)"),
         ("POST", r"/api/(scenarios/compose|translate|stop)"),

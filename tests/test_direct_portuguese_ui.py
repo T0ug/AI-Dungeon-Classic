@@ -62,6 +62,7 @@ const nodes = {
 };
 const $ = id => nodes[id];
 function showView() {}  // a Memória abre no painel direito (sem diálogo por cima da tela)
+function autoFocus(node) { node.focus(); }  // no toque o app.js não dá o foco (teclado do celular)
 const state = { story: {
   id: 'test', title: 'Title', memory: 'Memória em português.', context: 'Old context.',
   field_languages: { memory: 'pt', context: 'en' },

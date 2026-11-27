@@ -2,8 +2,17 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Sem maximum-scale: quem precisa de zoom continua podendo dar. interactive-widget
+       faz o teclado do Android encolher a página em vez de cobrir a caixa de texto. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0d0e0b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AI Dungeon">
   <title>AI Dungeon Classic</title>
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="manifest" href="/static/manifest.json">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -20,8 +29,40 @@
       <button type="button" id="btn-reasoning" aria-pressed="false" aria-controls="reasoning-panel" title="O raciocínio do modelo em tempo real, antes da narração. Não entra no contexto">Raciocínio</button>
       <button type="button" id="btn-context" aria-pressed="false" aria-controls="context-panel" title="O que o modelo recebe agora, trecho a trecho, e quanto do contexto está ocupado">Contexto</button>
       <button type="button" id="btn-debug" aria-pressed="false" aria-controls="debug">Depuração</button>
+      <!-- No celular os botões acima somem e ficam todos neste menu. -->
+      <button type="button" id="btn-menu" class="phone-only" aria-haspopup="true" aria-expanded="false" aria-controls="menu-sheet">Menu</button>
     </div>
   </header>
+
+  <!-- Menu do celular: uma folha com os mesmos botões do topo (e as opções da caixa de texto). -->
+  <div id="menu-sheet" class="sheet menu-sheet" hidden role="dialog" aria-label="Menu">
+    <div class="sheet-head">
+      <span class="panel-title">Menu</span>
+      <button type="button" class="icon sheet-close" data-sheet-close aria-label="Fechar menu">×</button>
+    </div>
+    <nav class="menu-list">
+      <button type="button" data-menu="btn-new">Nova aventura</button>
+      <button type="button" data-menu="btn-load">Carregar</button>
+      <button type="button" data-menu="btn-memory">Memória</button>
+      <button type="button" data-menu="options">Opções</button>
+      <button type="button" data-menu="btn-reasoning">Raciocínio</button>
+      <button type="button" data-menu="btn-context">Contexto</button>
+      <button type="button" data-menu="btn-models">Modelos</button>
+      <button type="button" data-menu="btn-debug">Depuração</button>
+      <button type="button" data-menu="btn-remote" class="pc-only">Remoto</button>
+    </nav>
+  </div>
+
+  <!-- Opções da caixa de texto no celular: os controles de verdade são trazidos para cá
+       (ver placeComposerOptions), com os mesmos ids e eventos do desktop. -->
+  <div id="options-sheet" class="sheet options-sheet" hidden role="dialog" aria-label="Opções">
+    <div class="sheet-head">
+      <span class="panel-title">Opções</span>
+      <button type="button" class="icon sheet-close" data-sheet-close aria-label="Fechar opções">×</button>
+    </div>
+    <p class="muted small options-legend">Botões ao lado de Do/Say/Story: » Continuar · ↻ Tentar de novo · ↶ Desfazer · ✎ Editar</p>
+    <div id="options-body" class="options-body"></div>
+  </div>
 
   <div class="layout">
     <aside id="left-panel" class="side-panel left" aria-label="Painel esquerdo">
@@ -163,13 +204,15 @@
           <div id="live-ghost" class="story live-ghost" hidden aria-live="off"></div>
         <div id="cursor" class="cursor" hidden aria-label="Gerando">▌</div>
       </main>
+      <!-- Texto novo chegou com o leitor longe do fim: a tela não é puxada, só avisa. -->
+      <button type="button" id="new-text" class="new-text" hidden>novo texto ↓</button>
       <footer class="composer">
         <div id="other-story" class="notice other-story" hidden role="status">
           <span id="other-story-text"></span>
           <button type="button" class="small-btn" id="btn-other-open">Abrir</button>
           <button type="button" class="small-btn" id="btn-other-dismiss" title="Não avisar mais sobre esta aventura">Dispensar</button>
         </div>
-        <div id="notice" class="notice" hidden role="status"></div>
+        <div id="notice" class="notice" hidden role="status"><span id="notice-text" class="notice-text"></span><button type="button" class="icon notice-close phone-only" id="notice-close" aria-label="Fechar aviso">×</button></div>
         <div class="controls">
           <div class="modes" role="radiogroup" aria-label="Modo de entrada">
             <button type="button" class="mode active" data-mode="do" role="radio" aria-checked="true" title="Uma ação">Do</button>
@@ -177,10 +220,12 @@
             <button type="button" class="mode" data-mode="story" role="radio" aria-checked="false" title="Um trecho da narrativa, sem marcador">Story</button>
           </div>
           <div class="turn-actions">
-            <button type="button" id="btn-continue" title="O modelo continua sem nova ação (Enter com a caixa vazia)">Continuar</button>
-            <button type="button" id="btn-retry" title="Gera de novo só o último resultado">Tentar de novo</button>
-            <button type="button" id="btn-undo" title="Remove o último turno">Desfazer</button>
-            <button type="button" id="btn-edit" aria-pressed="false" title="Clique num trecho da história para editá-lo">Editar</button>
+            <!-- No celular só cabe um símbolo (.label-short); aria-label guarda o nome inteiro
+                 e a folha Opções tem a legenda. -->
+            <button type="button" id="btn-continue" aria-label="Continuar" title="O modelo continua sem nova ação (Enter com a caixa vazia)"><span class="label-long">Continuar</span><span class="label-short" aria-hidden="true">»</span></button>
+            <button type="button" id="btn-retry" aria-label="Tentar de novo" title="Gera de novo só o último resultado"><span class="label-long">Tentar de novo</span><span class="label-short" aria-hidden="true">↻</span></button>
+            <button type="button" id="btn-undo" aria-label="Desfazer" title="Remove o último turno"><span class="label-long">Desfazer</span><span class="label-short" aria-hidden="true">↶</span></button>
+            <button type="button" id="btn-edit" aria-label="Editar" aria-pressed="false" title="Clique num trecho da história para editá-lo"><span class="label-long">Editar</span><span class="label-short" aria-hidden="true">✎</span></button>
             <label class="check small" title="Mostra abaixo de cada turno a saída bruta do modelo, antes do pós-processamento. As gerações passam a rodar sem stop, como em 2019 (geram todos os tokens e são cortadas depois)."><input type="checkbox" id="raw-baseline"> Raw baseline</label>
             <label class="check small" id="original-toggle" hidden title="Mostra cada trecho no idioma em que foi salvo"><input type="checkbox" id="show-original"> Texto original</label>
             <label class="check small"><input type="checkbox" id="autoscroll" checked> Rolagem automática</label>
@@ -189,7 +234,7 @@
         <div id="sync-status" class="sync-status" hidden role="status"></div>
         <form id="action-form" class="input-row">
           <span class="prompt-mark" aria-hidden="true">&gt;</span>
-          <textarea id="input" rows="1" autocomplete="off" spellcheck="false" placeholder="O que você faz? (ex.: open the door)"></textarea>
+          <textarea id="input" rows="1" autocomplete="off" spellcheck="false" enterkeyhint="send" placeholder="O que você faz? (ex.: open the door)"></textarea>
           <button type="submit" id="btn-send" class="primary">Enviar</button>
         </form>
         <div class="quickbar" id="quickbar" hidden>
@@ -208,15 +253,19 @@
         <span id="tr-bubble-title">Traduzir para português</span>
         <button type="button" class="link" id="tr-bubble-close" aria-label="Fechar">×</button>
       </div>
-      <label class="tr-bubble-field">Tradutor
-        <select id="tr-bubble-translator"></select>
-      </label>
-      <div class="tr-bubble-actions">
-        <button type="button" class="primary" id="tr-bubble-go">Traduzir</button>
-        <button type="button" id="tr-bubble-toggle" hidden>Mostrar original</button>
-        <button type="button" id="tr-bubble-all" title="Traduz todos os trechos em inglês que ainda não têm tradução">Traduzir todos</button>
+      <!-- Modo traduzido, no toque: o original em inglês (no mouse ele aparece ao passar por cima). -->
+      <p id="tr-bubble-original" class="tr-bubble-original" hidden></p>
+      <div id="tr-bubble-tools">
+        <label class="tr-bubble-field">Tradutor
+          <select id="tr-bubble-translator"></select>
+        </label>
+        <div class="tr-bubble-actions">
+          <button type="button" class="primary" id="tr-bubble-go">Traduzir</button>
+          <button type="button" id="tr-bubble-toggle" hidden>Mostrar original</button>
+          <button type="button" id="tr-bubble-all" title="Traduz todos os trechos em inglês que ainda não têm tradução">Traduzir todos</button>
+        </div>
+        <p id="tr-bubble-status" class="tr-bubble-status" hidden></p>
       </div>
-      <p id="tr-bubble-status" class="tr-bubble-status" hidden></p>
     </div>
 
     <aside id="right-panel" class="side-panel right" aria-label="Painel direito">

@@ -25,12 +25,14 @@ página web já é a interface, então bastam quatro partes:
 |---|---|
 | 1. Rede, pareamento e segurança | **Concluída e testada** |
 | 2. Sincronização entre aparelhos | **Concluída e conferida no navegador** |
-| 3. Layout de celular | **A fazer** |
+| 3. Layout de celular | **Concluída e conferida no navegador** (falta celular de verdade, etapa 5) |
 | 4. Revisão adversarial e correções | A fazer |
 | 5. Verificação no navegador e num celular de verdade | A fazer |
 | 6. README, versão 0.7.0 e instalador | A fazer |
 
-Suíte de testes no fim da etapa 2: **448 passed** (`node --check web/app.js` sem erro).
+Suíte de testes no fim da etapa 3: **461 passed** (`node --check web/app.js` sem erro).
+Numa máquina nova, rode `setup.bat` (ou `pip install -r requirements.txt`) antes: sem o
+`segno`, dois testes do QR code falham.
 A versão em `app/__init__.py` ainda é `0.6.3`; o README ainda não fala do modo remoto.
 
 O trabalho está no branch **`modo-remoto`**. O `main` continua igual à release 0.6.3.
@@ -254,7 +256,77 @@ Diff do servidor (`StorySync`, `TrackedStorage`, `check_expected`, `/api/sync`,
 - Se o outro aparelho fizer duas gerações seguidas sem intervalo, esta página só busca
   a aventura quando a trava fica livre numa consulta (aceito: o resultado final é o mesmo).
 
-## Etapa 3: layout de celular em modo retrato (a fazer)
+## Etapa 3: layout de celular em modo retrato (concluída)
+
+### O que foi feito (27/11/2026)
+
+- **Meta tags e ícone**: viewport com `viewport-fit=cover` e
+  `interactive-widget=resizes-content` (sem `maximum-scale`), `theme-color`, tags do
+  iOS, `web/manifest.json` (servido em `/static`) e a rota nova `GET /icon.png`
+  (`assets/icon.png`, 256 px), incluída na allowlist remota. Sem service worker.
+- **Altura e teclado**: `syncAppHeight()` põe a altura do `visualViewport` em `--app-h`
+  (`body { height: var(--app-h, 100dvh) }` só no celular/toque) e mantém no fim quem
+  estava no fim. Áreas seguras (`env(safe-area-inset-*)`) no topo, na caixa de texto,
+  nos painéis e nas folhas.
+- **Topo até 560 px**: uma linha com o título (o nome do jogo some quando há aventura),
+  o ponto de status (tocar mostra a mensagem) e o botão **Menu** (`#btn-menu`). O menu
+  (`#menu-sheet`) só clica nos botões do topo, que continuam no DOM; Remoto tem
+  `pc-only`. A folha **Opções** (`#options-sheet`) recebe, no celular, os controles de
+  verdade (Raw baseline, Texto original, Rolagem automática e a barra rápida) por
+  `placeComposerOptions()`, que os devolve ao lugar numa tela larga.
+- **Painéis**: folhas de tela cheia até 560 px. `showView` fecha a camada do outro lado
+  sempre que `narrowScreen` vale (corrige o painel escondido até 1100 px). No toque,
+  `syncLayerHistory()` (chamado por um `MutationObserver` nas camadas) mantém **uma**
+  entrada no histórico enquanto há camada aberta, e `onPopState()` fecha tudo no gesto
+  de voltar; fechar pelo × tira a entrada que sobrou.
+- **Caixa de texto**: Do/Say/Story e as ações do turno numa linha (no celular, símbolos
+  » ↻ ↶ ✎ com `aria-label`; a folha Opções tem a legenda), campo e Enviar na outra.
+  Com o campo focado (`.composer.typing`), a linha das ações some. Campo até 6rem.
+- **Rolagem**: "grudar no fim" (`renderLiveStory`, `applyPayload` e `applyRemoteStory`
+  só rolam se o leitor estava a 80 px do fim); senão aparece a pílula **novo texto ↓**
+  (`#new-text`, `noteNewText()`). Com a Rolagem automática desligada, nada rola nem
+  aparece.
+- **Campos** com 16 px em `(max-width: 560px), (pointer: coarse)`.
+- **Toque** (`pointer: coarse`): alvos de 44 px, `:active` visível, sem o realce do
+  navegador; o seletor de versão vira uma linha própria com setas de 44 px.
+- **Hover**: todo `:hover` está dentro de `@media (hover: hover)`; sem hover, o modo de
+  edição mostra o contorno tracejado fixo.
+- **Balão de tradução**: folha presa embaixo no celular; fecha ao arrastar a história
+  (`touchmove`). No modo traduzido, tocar num parágrafo mostra o original em inglês
+  (`openOriginalBubble`, `data-original`), e o balão sobrevive a um redesenho.
+- **Foco**: todo foco dado pelo código passa por `autoFocus()`, que não faz nada no
+  toque. `enterkeyhint="send"` (`"enter"` no modo Story). No toque, Enter com o campo
+  vazio não manda Continuar, e no modo Story quebra a linha.
+- **Avisos**: `#notice-text` + × (só no celular), no máximo três linhas (tocar mostra o
+  resto); os informativos somem em 6 s no celular, alertas e erros ficam.
+- Testes: `tests/test_phone_layout.py` (13); stubs atualizados em
+  `test_direct_portuguese_ui.py` (`autoFocus`) e `test_multi_device.py` (`noteNewText`).
+
+### Conferência no navegador (27/11/2026)
+
+- 1920×1030, mouse: posição e tamanho de **todos** os elementos com id iguais aos do
+  commit anterior (comparação medida, versão antiga servida no lugar da nova).
+- 900×800, mouse: Contexto e depois Raciocínio deixam só um painel aberto; nenhuma
+  entrada no histórico; opções no lugar de sempre; aviso informativo não some.
+- 390×844, toque emulado, pela porta remota: largura sem rolagem lateral, topo numa
+  linha, ações com 44 px, Menu e Opções, Memória e Nova aventura em tela cheia sem
+  subir o teclado, voltar fecha a folha (uma entrada só), × tira a entrada, pílula
+  "novo texto" durante a geração do PC sem puxar a tela, balão de tradução embaixo,
+  original no modo traduzido, Enter vazio não envia, Enter com texto envia e o teclado
+  não volta a subir, aviso informativo some e erro fica até o ×.
+
+### Pendências conhecidas da etapa 3
+
+- Nada foi visto num celular de verdade (etapa 5): teclado do iOS com `--app-h`, áreas
+  seguras com notch, câmera lendo o QR, gesto de voltar do Android.
+- A emulação do painel de testes não dispara `resize` nem `change` das media queries ao
+  trocar o tamanho; `placeComposerOptions` foi conferida chamando direto. Num navegador
+  de verdade, girar a tela dispara o `change`.
+- Os símbolos » ↻ ↶ ✎ dependem da fonte do sistema (há em Android e iOS); se algum
+  aparecer como quadrado num aparelho, trocar por texto curto.
+- O seletor do tradutor no balão não tem o estilo escuro dos outros (já era assim).
+
+### O plano original da etapa 3
 
 A página é aberta em celulares (360–430 px de largura, toque, teclado virtual) pelo
 modo remoto. Problemas de hoje: a barra do topo quebra em 4–5 linhas; a história fica

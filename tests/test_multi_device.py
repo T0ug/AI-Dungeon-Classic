@@ -1230,6 +1230,7 @@ function fillQuickbar() { log.push('quickbar'); }
 function refreshContext() { log.push('context'); }
 function setBusy(busy) { log.push('busy ' + busy); }
 function scrollToEnd(force) { log.push('scrollToEnd ' + Boolean(force)); }
+function noteNewText() { log.push('newText'); }
 function formStale(view, text) { lines[view] = { hidden: !text, textContent: text }; }
 const notices = [];
 function showNotice(text, kind) { notices.push([kind, text]); }
@@ -1269,12 +1270,13 @@ apply(10);
 out.editOpen = { line: lines['edit-dialog'], memoryLine: lines['memory-dialog'].hidden, notices: notices.slice() };
 console.log(JSON.stringify(out));
 """)
-    assert out["reading"] == ["story", "settings", "quickbar", "context", "busy false"]  # nenhuma rolagem forçada
+    # nenhuma rolagem forçada: só a pílula "novo texto" para quem quiser ir ao fim
+    assert out["reading"] == ["story", "settings", "quickbar", "context", "busy false", "newText"]
     assert out["readingState"] == {"turns": 1, "display": [{"pt": "x"}], "rev": 6, "sameReport": True, "scrollTop": 120,
                                    "baseline": True, "notices": []}
     assert out["atEnd"][-1] == "scrollToEnd false"  # quem lia o fim continua no fim (se a rolagem automática permitir)
     assert out["noReport"][:2] == ["story", "debug null"]
-    assert out["inUse"] == ["story", "context", "busy false"]
+    assert out["inUse"] == ["story", "context", "busy false", "newText"]
     assert out["editOpen"]["line"] == {"hidden": False, "textContent": "A aventura mudou em outro aparelho. Este "
                                        "formulário continua com o que você digitou."}
     assert out["editOpen"]["memoryLine"] is True

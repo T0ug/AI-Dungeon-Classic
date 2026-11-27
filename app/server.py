@@ -1336,5 +1336,14 @@ def create_app(
             raise HTTPException(404, "sem ícone")
         return FileResponse(icon, media_type="image/x-icon")
 
+    @app.get("/icon.png", include_in_schema=False)
+    def icon_png():
+        """Ícone para a tela inicial do celular (apple-touch-icon e manifest):
+        o .ico não serve para isso no iOS nem no Android."""
+        icon = PROJECT_ROOT / "assets" / "icon.png"
+        if not icon.is_file():
+            raise HTTPException(404, "sem ícone")
+        return FileResponse(icon, media_type="image/png")
+
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
     return app
