@@ -28,8 +28,14 @@ a = Analysis(
         "ctranslate2",
         "sentencepiece",
         "segno",  # QR code do modo remoto (importado só na hora de gerar)
+        # ícone da bandeja (app/background.py): o pystray escolhe o backend do Windows
+        # na hora, e o Pillow abre o assets/icon.png
+        "pystray",
+        "pystray._win32",
+        "PIL.Image",
+        "PIL.PngImagePlugin",
     ],
-    excludes=["pytest", "tkinter", "PIL", "PyInstaller", "_pytest"],
+    excludes=["pytest", "tkinter", "PyInstaller", "_pytest"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

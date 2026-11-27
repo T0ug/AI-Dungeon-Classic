@@ -4,7 +4,9 @@ Sobe o servidor do jogo numa porta livre de 127.0.0.1, garante o Ollama
 (o que já estiver aberto, o instalado no Windows ou o embutido) e abre a
 janela. Ao fechar a janela, encerra o servidor e o Ollama que ele iniciou.
 Com o modo remoto ligado (botão Remoto), um segundo servidor atende a rede
-local para jogar pelo celular (app/remote.py).
+local para jogar pelo celular (app/remote.py), e fechar a janela só a
+esconde: o jogo continua na bandeja do Windows até Sair (app/background.py).
+Abrir o jogo de novo com ele já aberto só mostra a janela que já existe.
 
 No app instalado, as aventuras ficam em %APPDATA%\\AI Dungeon Classic\\saves.
 Rodando pelo código-fonte (desktop.bat), usa a mesma pasta saves/ do start.bat.
@@ -71,7 +73,8 @@ def main() -> int:
 
     import uvicorn
 
-    from app.config import AppConfig
+    from app.background import Background, SingleInstance
+    from app.config import PROJECT_ROOT, AppConfig
     from app.ollama_manager import OllamaManager
     from app.remote import RemoteController
     from app.server import create_app
@@ -79,6 +82,12 @@ def main() -> int:
     config = AppConfig.from_env()  # já respeita AIDC_SAVES_DIR
     if FROZEN and not os.environ.get("AIDC_SAVES_DIR"):
         config.saves_dir = data / "saves"  # a pasta do programa instalado não é gravável
+
+    # Já aberto (talvez escondido na bandeja): a outra cópia mostra a janela dela.
+    instance = SingleInstance.for_saves(config.saves_dir)
+    if not instance.acquire():
+        logging.info("o jogo já está aberto; mostrando a janela que já existe")
+        return 0
     config.port = free_port()
 
     # Instalado: ollama\ ao lado do .exe. Pelo código-fonte: a cópia que o build.bat
@@ -113,11 +122,15 @@ def main() -> int:
     import webview
 
     webview.settings["ALLOW_DOWNLOADS"] = True  # exportar .txt/.json
-    webview.create_window(
+    window = webview.create_window(
         APP_NAME, f"http://127.0.0.1:{config.port}/",
         width=1280, height=880, min_size=(760, 560), background_color="#0D0E0B",
         text_select=True,  # o pywebview bloqueia a seleção de texto por padrão
     )
+    # Com o modo remoto ligado, o X esconde a janela e o jogo fica na bandeja.
+    background = Background(window, remote, image_path=PROJECT_ROOT / "assets" / "icon.png")
+    window.events.closing += background.on_closing
+    instance.listen(background.open)
     try:
         # private_mode=False guarda o localStorage (aventura aberta) entre sessões
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(data / "webview"))
@@ -129,6 +142,8 @@ def main() -> int:
         return 1
     finally:
         logging.info("janela fechada; encerrando")
+        background.tray.stop()
+        instance.close()
         server.should_exit = True
         remote.stop()  # fecha a porta da rede local; a escolha ligado/desligado fica salva
         manager.stop()

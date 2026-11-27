@@ -37,7 +37,8 @@ Há três jeitos de rodar:
 | `start.bat` | No navegador, em <http://127.0.0.1:8000>. |
 
 Nos três, o botão **Remoto** abre o jogo também para o celular ou outro aparelho da mesma
-rede Wi-Fi (veja "Modo remoto").
+rede Wi-Fi (veja "Modo remoto"). No app de janela, com o modo remoto ligado, fechar a janela
+deixa o jogo rodando na bandeja do Windows para o celular continuar.
 
 ## Requisitos
 
@@ -125,6 +126,21 @@ precisa de app nem de internet: o próprio jogo entrega a página para a rede lo
 Depois de conectado, o aparelho pode abrir direto o endereço do PC (por exemplo,
 `http://192.168.0.10:8765`) por 30 dias. A escolha ligado/desligado fica salva: se o modo
 remoto estava ligado, ele volta junto com o jogo.
+
+**Jogar só pelo celular (segundo plano).** No app de janela (o instalado ou o `desktop.bat`),
+com o modo remoto ligado, o **X** da janela não fecha o jogo: a janela some e um ícone aparece
+na bandeja do Windows, perto do relógio (às vezes dentro da setinha ^). O servidor, o Ollama e
+a porta da rede continuam no ar, e o celular segue jogando. Na primeira vez, o Windows mostra um
+aviso explicando isso. Pelo ícone:
+
+- clique (ou **Abrir o jogo**, no menu do botão direito): a janela volta;
+- o menu mostra o endereço do modo remoto;
+- **Sair** fecha o jogo de vez (e o Ollama que ele abriu).
+
+Com o modo remoto desligado, o X fecha o jogo como sempre. Abrir o atalho do jogo com ele
+já aberto (inclusive escondido na bandeja) só mostra a janela que já existe, em vez de abrir
+uma segunda cópia. No `start.bat` (navegador) não há bandeja: o jogo roda enquanto a janela
+do console estiver aberta.
 
 **Se o celular não abrir o link:**
 

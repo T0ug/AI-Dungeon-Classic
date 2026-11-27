@@ -7,3 +7,5 @@ ctranslate2>=4.0
 sentencepiece>=0.2
 pytest>=8.0
 segno>=1.6
+pystray>=0.19
+pillow>=10.0
