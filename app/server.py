@@ -56,6 +56,7 @@ from .assistant import (
     creation_to_new_story,
     find_message,
     get_value,
+    history_budget,
     history_for_model,
     is_raw_model,
     message as assistant_message,
@@ -1312,6 +1313,12 @@ def create_app(
                 except Exception:  # noqa: BLE001 - sem o relatório, o assistente ainda vê os campos
                     logging.getLogger(__name__).warning("relatório de contexto indisponível", exc_info=True)
             system = build_system_prompt(kind, catalog, story, report)
+            # Mesmo modelo do narrador no Ollama: mesmo contexto, senão o Ollama recarrega
+            # o modelo a cada troca entre narrador e assistente (ver assistant_inference).
+            num_ctx = None
+            if (story is not None and backend_id == "ollama" and story.backend == "ollama"
+                    and story.model == model):
+                num_ctx = max(story.settings.inference.num_ctx, 4096)
             if kind == "criacao":
                 def validate(data):
                     proposal = validate_creation(data, catalog)
@@ -1322,8 +1329,9 @@ def create_app(
                     return validate_adjustment(data, story)
             stop = afeed.begin(key)
             try:
-                reply = run_reply(backends[backend_id], backend_id, model, system, history_for_model(conversation),
-                                  validate, stop=stop, on_piece=lambda piece: afeed.add(key, piece))
+                history = history_for_model(conversation, history_budget(backend_id, system, num_ctx))
+                reply = run_reply(backends[backend_id], backend_id, model, system, history, validate,
+                                  stop=stop, on_piece=lambda piece: afeed.add(key, piece), num_ctx=num_ctx)
                 answer = reply.message
                 if reply.hidden:
                     answer["debug"] = reply.hidden  # correções automáticas: só na Depuração

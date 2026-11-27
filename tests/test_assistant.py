@@ -435,3 +435,36 @@ def test_saving_the_conversation_does_not_make_it_the_story_in_use(tmp_path):
     assert latest["id"] == b
     rig.say(a, "oi")
     assert rig.client.get(f"/api/sync?story={a}").json()["latest"]["id"] == b
+
+
+# -- contexto do assistente no Ollama ----------------------------------------------------------
+
+
+def test_history_shrinks_to_fit_the_ollama_context():
+    from app.assistant import HISTORY_CHARS, assistant_inference, history_budget
+
+    system = "x" * 12000  # instrução grande (manual + estado de uma aventura longa)
+    small = history_budget("ollama", system)
+    assert 1500 <= small < HISTORY_CHARS
+    # cabe: instrução + conversa + resposta dentro do contexto (com a estimativa de 3 caracteres por token)
+    inference = assistant_inference("ollama")
+    assert (len(system) + small) / 3 + inference.num_predict < inference.num_ctx
+    assert history_budget("ollama", system, 16384) > small  # com o contexto do narrador, cabe mais
+    assert history_budget("openai", system) == HISTORY_CHARS  # API: contexto grande
+    assert history_budget("ollama", "x" * 60000) == 1500  # nunca some a pergunta do jogador
+    conversation = {"messages": [message("user", "a" * 3000), message("assistant", "b" * 3000), message("user", "c" * 3000)]}
+    assert [m["content"][0] for m in history_for_model(conversation, 4000)] == ["c"]
+
+
+def test_same_model_as_the_narrator_uses_the_narrator_context(tmp_path):
+    # o assistente usa o próprio Qwen 3.5 do narrador: o Ollama não precisa recarregar o modelo
+    rig = Rig(tmp_path, narration=[" the sea is calm.", "Olá, sou o assistente.", "De novo."])
+    sid = rig.story()["id"]
+    res = rig.client.post(f"/api/stories/{sid}/assistant/messages",
+                          json={"text": "oi", "backend": "ollama", "model": "qwen3.5:4b"})
+    assert res.json()["message"]["content"] == "Olá, sou o assistente."
+    assert rig.narrator.calls[-1]["settings"].num_ctx == 16384  # o do preset qwen35_narrative
+    # outro modelo local: o contexto próprio do assistente
+    rig.client.put(f"/api/stories/{sid}/assistant/model", json={"backend": "ollama", "model": "llama3.2:3b"})
+    rig.client.post(f"/api/stories/{sid}/assistant/messages", json={"text": "e agora?"})
+    assert rig.narrator.calls[-1]["settings"].num_ctx == 8192

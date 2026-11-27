@@ -49,7 +49,7 @@ Dois usos:
 | 6. README, versão 0.8.0 e instalador | A fazer |
 
 Ponto de partida: release 0.7.1 (`main`), 476 testes. Trabalho no branch **`assistente`**.
-Suíte no fim da etapa 0: **484 passed**; etapa 1: **506**; etapa 2: **512**; etapa 3: **516 passed**.
+Suíte no fim da etapa 0: **484 passed**; etapa 1: **506**; etapa 2: **512**; etapa 3: **518 passed**.
 
 ## Regras do projeto
 
@@ -432,6 +432,22 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
   Memória) e marcou como desatualizada a proposta feita sobre o valor desfeito;
   Descartar tirou o Aplicar. Servidor sem erros.
 
+### Contexto do assistente no Ollama (revisão antes da etapa 4)
+
+- **Mesmo modelo do narrador, mesmo contexto.** O Ollama recarrega o modelo quando o
+  `num_ctx` pedido muda. Com o assistente em 8192 e o Qwen 3.5 Narrativa em 16384, usar
+  o mesmo modelo para os dois (a recomendação do plano) causaria uma recarga a cada
+  troca. Agora, com o mesmo modelo do narrador da aventura no Ollama, o assistente usa o
+  `num_ctx` do narrador (`assistant_inference(backend, num_ctx)`; no mínimo 4096).
+- **A instrução sempre cabe.** No Ollama, um prompt maior que o contexto perde o
+  começo, que é a instrução do assistente. `history_budget` calcula quanto da conversa
+  cabe junto com a instrução e a resposta (3 caracteres por token, margem de 300
+  tokens); a pergunta mais nova vai sempre. Medido: instrução de criação ~8 mil
+  caracteres (~2,7 mil tokens), de ajuste ~10 mil; com 8192 de contexto, a conversa
+  enviada fica em 9 a 11 mil caracteres; com 16384, nos 16 mil de sempre. Campos longos
+  no estado da aventura são cortados em 4000 caracteres (`STATE_FIELD_CHARS`).
+- Testes em `tests/test_assistant.py` (+2).
+
 ### Pendências conhecidas da etapa 3
 
 - Uma resposta do assistente por vez nesta página: perguntando numa aventura e trocando
@@ -439,6 +455,9 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
 - O texto ao vivo de uma resposta pedida por outro aparelho não aparece aqui; a resposta
   aparece inteira quando ela é gravada.
 - Nenhuma conversa com modelo de verdade ainda (etapa 4).
+- Uma aventura com campos muito longos e um assistente local diferente do narrador (8192
+  de contexto) ainda pode passar do contexto só com a instrução; aí o Ollama corta o
+  começo. Raro; a etapa 4 diz se precisa de mais.
 
 ### O plano original da etapa 3
 
@@ -448,6 +467,32 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
 - Testes no Node e no navegador com dois aparelhos (como na etapa 2 do modo remoto).
 
 ## Etapa 4: qualidade com modelos reais (a fazer)
+
+### Roteiro para o dono do projeto
+
+Rodar pelo código-fonte, no branch `assistente`: `desktop.bat` (ou `start.bat`). As
+aventuras de teste ficam na pasta `saves\` do projeto, separadas das do jogo instalado,
+e as duas cópias podem ficar abertas juntas. Usar o Qwen 3.5 de 2B ou 4B como
+narrador e, de preferência, também como assistente (o mesmo modelo não recarrega).
+
+| # | O que fazer | O que observar |
+|---|---|---|
+| 1 | Nova aventura → **Com IA** → assistente = o mesmo Qwen do narrador. Pedir uma fantasia sombria. | Quantas perguntas ele faz e se são úteis; se o resumo **Até agora** faz sentido; se a abertura termina num ponto em que o narrador continua; se o preset é o **Qwen 3.5 — Narrativa** e o motivo; se aparece "Não consegui montar uma proposta válida". |
+| 2 | **Revisar e começar**, jogar 3 ou 4 turnos. | Se o narrador segue a instrução e o tom combinados. |
+| 3 | Painel **Assistente**: "narrador mais sombrio", depois "lembre que perdi a espada", depois "respostas mais curtas". Aplicar cada um e jogar um turno. | Se cada proposta muda só o necessário (instrução, memória, tamanho); se o antes/depois está claro; se o efeito aparece no turno seguinte. |
+| 4 | Pedir algo ao assistente **durante** uma narração. | Se a resposta vem em paralelo ou só depois da narração (o Ollama pode atender um pedido por vez: nesse caso fica "pensando…" até a narração acabar); se a narração ficou lenta. |
+| 5 | **Desfazer ajuste** num dos ajustes. | Se os campos voltam e o turno seguinte volta ao jeito de antes. |
+| 6 | Nova aventura Com IA pedindo para **jogar em português**. | Se ele escolhe Português direto com o Qwen e escreve os campos em português. |
+| 7 | (se tiver o GPT-2 `aidungeon`) Nova aventura Com IA pedindo o narrador clássico. | Se ele escolhe o `classic_2019`, escreve tudo em inglês, em prosa curta, sem instrução de narrador. |
+| 8 | (opcional) Assistente por API (OpenAI ou Claude). | A diferença de qualidade em relação ao Qwen local. |
+
+Para cada problema: o número da linha e o arquivo da conversa, que guarda as respostas
+brutas do modelo e as correções automáticas (`debug`):
+`saves\assistente\rascunhos\<id>.json` (criação) ou `saves\assistente\<id da aventura>.json`
+(durante o jogo). Com eles a instrução do assistente é ajustada, e cada ajuste vira um
+teste.
+
+### O plano original da etapa 4
 
 - Sessões curtas, manuais, com o dono do projeto: Qwen 3.5 local como assistente e
   narrador; um modelo por API; GPT-2 como narrador (o assistente tem de escrever prosa

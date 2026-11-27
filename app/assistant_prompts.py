@@ -24,7 +24,8 @@ from .assistant import (
 from .config import PRESET_GUIDE, PRESET_LABELS, PRESETS
 
 STATE_TURNS_CHARS = 4000  # quanto dos últimos turnos vai para o assistente
-STATE_FIELD_CHARS = 6000  # um campo longo (contexto, memória) é cortado no meio
+STATE_FIELD_CHARS = 4000  # um campo longo (contexto, memória) é cortado no meio: a instrução
+# inteira precisa caber no contexto de um modelo local pequeno (ver assistant.history_budget)
 
 ROLE = """Você é o assistente de aventura do AI Dungeon Classic, um jogo de ficção interativa em que um modelo de linguagem (o narrador) conta a história e o jogador escolhe as ações. Você não é o narrador: nunca narre a aventura, nunca escreva ações ou falas do jogador e nunca continue a história. Seu trabalho é conversar com o jogador, em português do Brasil, e ajustar o que o narrador recebe para a história sair como o jogador quer.
 

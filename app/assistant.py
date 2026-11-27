@@ -388,10 +388,11 @@ def trim_conversation(conversation: dict[str, Any]) -> None:
         conversation["messages"] = messages[-MAX_MESSAGES:]
 
 
-def history_for_model(conversation: dict[str, Any]) -> list[dict[str, str]]:
-    """O que o modelo vê da conversa: as mensagens mais recentes que couberem.
-    As respostas do assistente vão com o bloco <proposta> original (raw), para ele
-    saber o que já propôs; as correções automáticas não entram."""
+def history_for_model(conversation: dict[str, Any], max_chars: int = HISTORY_CHARS) -> list[dict[str, str]]:
+    """O que o modelo vê da conversa: as mensagens mais recentes que couberem em
+    max_chars (a mais nova vai sempre). As respostas do assistente vão com o bloco
+    <proposta> original (raw), para ele saber o que já propôs; as correções
+    automáticas não entram."""
     picked: list[dict[str, str]] = []
     total = 0
     for item in reversed(conversation.get("messages") or []):
@@ -400,7 +401,7 @@ def history_for_model(conversation: dict[str, Any]) -> list[dict[str, str]]:
         content = item.get("raw") or item.get("content") or ""
         if item.get("role") == "assistant" and item.get("status") in ("aplicada", "descartada", "desfeita"):
             content += f"\n\n[Situação desta proposta: {item['status']} pelo jogador.]"
-        if picked and (total + len(content) > HISTORY_CHARS or len(picked) >= HISTORY_MESSAGES):
+        if picked and (total + len(content) > max_chars or len(picked) >= HISTORY_MESSAGES):
             break
         picked.append({"role": item["role"], "content": content})
         total += len(content)
@@ -417,11 +418,35 @@ def find_message(conversation: dict[str, Any], message_id: str) -> dict[str, Any
     raise KeyError(message_id)
 
 
-def assistant_inference(backend: str) -> InferenceSettings:
-    """Parâmetros do assistente: respostas pensadas, sem os stops do narrador."""
+ASSISTANT_NUM_CTX = 8192  # contexto do assistente no Ollama (APIs: o do modelo)
+ASSISTANT_NUM_PREDICT = 1500  # uma proposta de aventura inteira cabe com folga
+CHARS_PER_TOKEN = 3.0  # estimativa conservadora (português e JSON gastam mais tokens)
+
+
+def assistant_inference(backend: str, num_ctx: int | None = None) -> InferenceSettings:
+    """Parâmetros do assistente: respostas pensadas, sem os stops do narrador.
+
+    num_ctx: no Ollama, com o mesmo modelo do narrador, o mesmo contexto do
+    narrador. O Ollama recarrega o modelo quando o contexto pedido muda; com
+    tamanhos diferentes, cada troca entre narrador e assistente seria uma recarga."""
+    if backend != "ollama":
+        num_ctx = 200000
     return InferenceSettings(temperature=0.6, top_p=0.95, top_k=40, repeat_penalty=1.0, repeat_last_n=0,
-                             num_ctx=8192 if backend == "ollama" else 200000, num_predict=1500, stop=[],
+                             num_ctx=num_ctx or ASSISTANT_NUM_CTX, num_predict=ASSISTANT_NUM_PREDICT, stop=[],
                              keep_alive="30m", think=False)
+
+
+def history_budget(backend: str, system: str, num_ctx: int | None = None) -> int:
+    """Quantos caracteres da conversa cabem junto com a instrução e a resposta.
+
+    No Ollama, um prompt maior que o contexto perde o começo, e o começo é a
+    instrução do assistente: a conversa enviada encolhe para caber. Nas APIs o
+    contexto é grande e vale o limite de sempre."""
+    if backend != "ollama":
+        return HISTORY_CHARS
+    inference = assistant_inference(backend, num_ctx)
+    free_tokens = inference.num_ctx - inference.num_predict - len(system) / CHARS_PER_TOKEN - 300  # margem do template
+    return max(1500, min(HISTORY_CHARS, int(free_tokens * CHARS_PER_TOKEN)))
 
 
 # -- resposta ao vivo e Parar ----------------------------------------------------------------
@@ -502,13 +527,13 @@ class Reply:
 
 def run_reply(backend, backend_id: str, model: str, system: str, history: list[dict[str, str]],
               validate: Callable[[dict[str, Any]], dict[str, Any]], *, stop: threading.Event | None = None,
-              on_piece: Callable[[str], None] | None = None, seed: int = 0) -> Reply:
+              on_piece: Callable[[str], None] | None = None, seed: int = 0, num_ctx: int | None = None) -> Reply:
     """Pede uma resposta ao modelo e confere a proposta, se vier uma.
 
     Proposta inválida volta para o modelo com os erros (no máximo CORRECTION_TRIES
     vezes); se ainda falhar, a conversa segue sem proposta e o erro fica na mensagem.
     """
-    inference = assistant_inference(backend_id)
+    inference = assistant_inference(backend_id, num_ctx)
     streaming = getattr(backend, "supports_stream", False)
 
     def ask(messages: list[dict[str, str]]) -> str:
