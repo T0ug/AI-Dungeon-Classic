@@ -15,6 +15,7 @@
       <button type="button" id="btn-memory" title="Memória, contexto permanente e título da aventura">Memória</button>
       <button type="button" id="btn-load" title="Abrir, importar ou exportar aventuras salvas">Carregar</button>
       <button type="button" id="btn-models" title="Modelos do Ollama, provedores de API e tradutores">Modelos</button>
+      <button type="button" id="btn-remote" class="pc-only" aria-pressed="false" aria-controls="remote-panel" title="Jogar pelo celular ou por outro aparelho da mesma rede Wi-Fi">Remoto</button>
       <button type="button" id="btn-new">Nova aventura</button>
       <button type="button" id="btn-reasoning" aria-pressed="false" aria-controls="reasoning-panel" title="O raciocínio do modelo em tempo real, antes da narração. Não entra no contexto">Raciocínio</button>
       <button type="button" id="btn-context" aria-pressed="false" aria-controls="context-panel" title="O que o modelo recebe agora, trecho a trecho, e quanto do contexto está ocupado">Contexto</button>
@@ -163,6 +164,11 @@
         <div id="cursor" class="cursor" hidden aria-label="Gerando">▌</div>
       </main>
       <footer class="composer">
+        <div id="other-story" class="notice other-story" hidden role="status">
+          <span id="other-story-text"></span>
+          <button type="button" class="small-btn" id="btn-other-open">Abrir</button>
+          <button type="button" class="small-btn" id="btn-other-dismiss" title="Não avisar mais sobre esta aventura">Dispensar</button>
+        </div>
         <div id="notice" class="notice" hidden role="status"></div>
         <div class="controls">
           <div class="modes" role="radiogroup" aria-label="Modo de entrada">
@@ -180,6 +186,7 @@
             <label class="check small"><input type="checkbox" id="autoscroll" checked> Rolagem automática</label>
           </div>
         </div>
+        <div id="sync-status" class="sync-status" hidden role="status"></div>
         <form id="action-form" class="input-row">
           <span class="prompt-mark" aria-hidden="true">&gt;</span>
           <textarea id="input" rows="1" autocomplete="off" spellcheck="false" placeholder="O que você faz? (ex.: open the door)"></textarea>
@@ -360,6 +367,35 @@
         </section>
       </section>
 
+      <section id="remote-panel" class="panel-view debug remote-panel" hidden aria-label="Modo remoto">
+        <div class="debug-head">
+          <span class="panel-title">Modo remoto</span>
+          <button type="button" class="icon panel-close" id="btn-remote-close" aria-label="Fechar modo remoto">×</button>
+        </div>
+        <label class="check remote-switch"><input type="checkbox" id="remote-enabled"> Permitir acesso pela rede local</label>
+        <p id="remote-state" class="remote-state"></p>
+        <p id="remote-note" class="muted small" hidden></p>
+        <p id="remote-error" class="form-error" hidden></p>
+        <div id="remote-box" hidden>
+          <p class="muted small">No celular ou em outro computador da casa, abra este link no navegador ou aponte a câmera para o QR code:</p>
+          <ul id="remote-links" class="remote-links"></ul>
+          <div id="remote-qr" class="remote-qr" role="img" aria-label="QR code do link de acesso"></div>
+          <p id="remote-short" class="muted small"></p>
+          <p class="remote-actions">
+            <button type="button" id="btn-remote-rotate" title="Troca o link e o QR code: todo aparelho precisa abrir o link novo para voltar a jogar">Desconectar aparelhos</button>
+          </p>
+        </div>
+        <h3>Como funciona</h3>
+        <ul class="remote-help">
+          <li>Os dois aparelhos precisam estar na mesma rede Wi-Fi (ou no mesmo roteador).</li>
+          <li>Na primeira vez, o Windows pergunta se o programa pode usar a rede: marque <strong>Redes privadas</strong> e permita o acesso (pede uma conta de administrador).</li>
+          <li>O Wi-Fi deste PC precisa estar marcado como rede <strong>Privada</strong> nas configurações de rede do Windows.</li>
+          <li>Wi-Fi de convidados costuma isolar os aparelhos uns dos outros: nele o link não abre.</li>
+          <li>A conexão não é criptografada. Use só na rede da sua casa, nunca em Wi-Fi público.</li>
+          <li>Chaves de API, download e remoção de modelos e tradutores continuam só neste PC.</li>
+        </ul>
+      </section>
+
       <dialog id="memory-dialog">
         <form id="memory-form" method="dialog">
           <div class="dialog-head"><h2>Memória</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
@@ -380,6 +416,7 @@
             <input name="title" maxlength="200">
           </label>
           <p id="memory-tokens" class="muted small"></p>
+          <p class="form-stale" hidden></p>
           <div class="dialog-actions">
             <button type="button" data-close>Cancelar</button>
             <button type="submit" class="primary">Salvar</button>
@@ -392,18 +429,18 @@
           <div class="dialog-head"><h2>Modelos</h2><button type="button" class="icon" data-close aria-label="Fechar">×</button></div>
           <div class="tabs dialog-tabs" role="tablist">
             <button type="button" role="tab" class="tab active" data-mtab="local" aria-selected="true">Modelos locais</button>
-            <button type="button" role="tab" class="tab" data-mtab="providers" aria-selected="false">Provedores de API</button>
+            <button type="button" role="tab" class="tab pc-only" data-mtab="providers" aria-selected="false">Provedores de API</button>
             <button type="button" role="tab" class="tab" data-mtab="translators" aria-selected="false">Tradutores</button>
           </div>
           <p id="models-error" class="form-error" hidden></p>
 
           <section data-mpanel="local">
-            <p id="ollama-line" class="muted small"></p>
-            <p><button type="button" id="btn-ollama-start" hidden>Iniciar o Ollama</button></p>
+            <p id="ollama-line" class="muted small pc-only"></p>
+            <p class="pc-only"><button type="button" id="btn-ollama-start" hidden>Iniciar o Ollama</button></p>
             <div id="pull-box" class="pull-box" hidden>
               <div class="pull-head">
                 <span id="pull-title"></span>
-                <button type="button" class="small-btn" id="btn-pull-cancel">Cancelar</button>
+                <button type="button" class="small-btn pc-only" id="btn-pull-cancel">Cancelar</button>
               </div>
               <div class="progress"><div id="pull-bar"></div></div>
               <p id="pull-status" class="muted small"></p>
@@ -412,7 +449,7 @@
             <ul id="models-installed" class="model-list"></ul>
             <h3>Para baixar</h3>
             <ul id="models-catalog" class="model-list"></ul>
-            <details class="custom-pull">
+            <details class="custom-pull pc-only">
               <summary>Outro modelo</summary>
               <label>Nome na biblioteca do Ollama ou <code>hf.co/usuário/repositório:quantização</code>
                 <input id="custom-source" spellcheck="false" autocomplete="off" placeholder="hf.co/mradermacher/Qwen3-1.7B-Base-GGUF:Q8_0">
@@ -438,7 +475,7 @@
               <div class="progress"><div id="translator-bar"></div></div>
               <p id="translator-status" class="muted small"></p>
             </div>
-            <p class="inline-row">
+            <p class="inline-row pc-only">
               <button type="button" id="btn-translators-download">Baixar tradutores</button>
               <button type="button" id="btn-translators-remove">Remover</button>
             </p>
@@ -474,6 +511,7 @@
             <label class="radio"><input type="radio" name="after" value="discard"> Descartar os turnos seguintes</label>
           </fieldset>
           <p class="muted small">Os campos principais mostram o texto original que entra no prompt. O idioma de cada trecho aparece na legenda.</p>
+          <p class="form-stale" hidden></p>
           <p id="edit-error" class="form-error" hidden></p>
           <div class="dialog-actions">
             <button type="button" data-close>Cancelar</button>

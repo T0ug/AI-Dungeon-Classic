@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -12,7 +13,7 @@ from dataclasses import asdict
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -42,6 +43,7 @@ from .model_library import ModelLibrary
 from .ollama_manager import MODE_LABELS
 from .paths import user_data_dir
 from .providers import PROVIDERS, ProviderStore
+from .remote import RemoteController, RemoteGuard, is_remote_request
 from .scenarios import compose, list_scenarios
 from .storage import StorageManager, StoryNotFound
 from .story import Story, new_id
@@ -176,7 +178,16 @@ class StoryPatchIn(BaseModel):
     canonical: bool = False  # edição explícita do original, sem tradução nem inferência de idioma
 
 
-class TurnEditIn(BaseModel):
+class ExpectIn(BaseModel):
+    """O que o aparelho tinha na tela ao pedir uma operação que apaga ou troca
+    turnos (Desfazer, Tentar de novo, editar, trocar de versão). Se a aventura
+    já não é essa (outro aparelho jogou no meio), a operação é recusada.
+    Opcional: sem estes campos, vale como sempre."""
+    expect_turns: int | None = Field(None, ge=0, le=1_000_000)  # quantos turnos a aventura tinha
+    expect_last: str | None = Field(None, max_length=64)  # id do último turno (null = nenhum turno)
+
+
+class TurnEditIn(ExpectIn):
     action: str | None = Field(None, max_length=5000)
     result: str | None = Field(None, max_length=20000)
     action_pt: str | None = Field(None, max_length=5000)  # com tradução: substitui o inglês
@@ -188,7 +199,7 @@ class TurnEditIn(BaseModel):
     version: int | None = Field(None, ge=0)
 
 
-class VersionIn(BaseModel):
+class VersionIn(ExpectIn):
     index: int = Field(ge=0, le=100_000)
 
 
@@ -305,9 +316,128 @@ class TranslationFeed:
             return {"version": self.version, "streams": [dict(s) for s in self.streams.values()]}
 
 
+# -- vários aparelhos na mesma aventura ----------------------------------------------
+
+STALE_MESSAGE = "A aventura mudou em outro aparelho. A tela foi atualizada; confira e tente de novo."
+BUSY_MESSAGE = "Já existe uma geração em andamento. Aguarde."
+
+
+class StaleStory(Exception):
+    """Desfazer, refazer ou editar pedido com base numa aventura que já mudou."""
+
+
+class GenerationBusy(Exception):
+    """A trava de geração está com outra operação (deste ou de outro aparelho)."""
+
+
+def check_expected(story: Story, body: ExpectIn | None) -> None:
+    """Recusa a operação quando a aventura não é mais a que o aparelho mostrava:
+    um aparelho desatualizado não desfaz nem descarta turnos que o outro criou.
+    Só confere o que foi enviado (expect_last: null quer dizer "sem turnos")."""
+    if body is None:
+        return
+    sent = body.model_fields_set
+    last = story.turns[-1].id if story.turns else None
+    if "expect_turns" in sent and body.expect_turns is not None and body.expect_turns != len(story.turns):
+        raise StaleStory
+    if "expect_last" in sent and body.expect_last != last:
+        raise StaleStory
+
+
+class StorySync:
+    """O que cada aparelho consulta (GET /api/sync) para acompanhar os outros: a
+    revisão de cada aventura, que sobe a cada gravação; a aventura gravada por
+    último; e qual aventura está com a trava de geração.
+
+    Tudo na memória. Nada aqui lê os arquivos de save nem depende de updated_at.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        # As contagens partem da hora em que o jogo abriu: uma página que ficou
+        # aberta enquanto o jogo era fechado e aberto de novo nunca encontra, por
+        # coincidência, o mesmo número que já tinha e deixa de se atualizar.
+        self._base = int(time.time() * 1000)
+        self._revs: dict[str, int] = {}
+        self.seq = self._base  # sobe a cada gravação ou remoção de qualquer aventura
+        self.latest: dict[str, str] | None = None
+        self.latest_seq: int | None = None  # quanto valia seq quando ela foi gravada
+        # Aventura da operação que está com a trava de geração (None: nenhuma, ou
+        # uma operação sem aventura própria, como importar).
+        self.busy_story_id: str | None = None
+
+    def rev(self, story_id: str) -> int:
+        with self._lock:
+            return self._revs.get(story_id, self._base)
+
+    def _bump(self, story_id: str) -> int:
+        self.seq += 1
+        self._revs[story_id] = self._revs.get(story_id, self._base) + 1
+        return self._revs[story_id]
+
+    def saved(self, story: Story) -> int:
+        with self._lock:
+            rev = self._bump(story.id)
+            self.latest, self.latest_seq = {"id": story.id, "title": story.title}, self.seq
+            return rev
+
+    def deleted(self, story_id: str) -> None:
+        with self._lock:
+            # Quem está com ela aberta percebe a mudança e descobre que ela não existe mais.
+            self._bump(story_id)
+            if self.latest and self.latest["id"] == story_id:
+                self.latest = self.latest_seq = None
+
+    def view(self, story_id: str | None) -> dict:
+        with self._lock:
+            return {"rev": self._revs.get(story_id, self._base) if story_id else 0, "seq": self.seq,
+                    "latest": dict(self.latest) if self.latest else None, "latest_seq": self.latest_seq}
+
+
+class TrackedStorage:
+    """O StorageManager do jogo, contando cada gravação e cada remoção no
+    StorySync. O servidor só fala com as aventuras por aqui: geração, tradução
+    da história e tradução de um trecho gravam todas pelo mesmo caminho, e
+    nenhuma mudança escapa dos outros aparelhos."""
+
+    def __init__(self, inner: StorageManager, sync: StorySync):
+        self._inner = inner
+        self._sync = sync
+
+    def save(self, story: Story):
+        path = self._inner.save(story)
+        self._sync.saved(story)  # só depois de gravado: quem vir a revisão nova já lê o arquivo novo
+        return path
+
+    def delete(self, story_id: str) -> str:
+        where = self._inner.delete(story_id)
+        self._sync.deleted(story_id)
+        return where
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class _QuietSync(logging.Filter):
+    """Tira GET /api/sync do registro de acessos: cada página aberta consulta a
+    cada 2 segundos, e o app.log cresceria sem parar com linhas iguais."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        return not (isinstance(args, tuple) and len(args) >= 3 and str(args[2]).startswith("/api/sync"))
+
+
+_QUIET_SYNC = _QuietSync()
+
+
 class ProviderIn(BaseModel):
     base_url: str | None = Field(None, max_length=300)
     api_key: str | None = Field(None, max_length=500)
+
+
+class RemoteIn(BaseModel):
+    enabled: bool | None = None  # liga ou desliga o acesso pela rede local
+    rotate: bool = False  # troca o segredo: desconecta todos os aparelhos
 
 
 class PullIn(BaseModel):
@@ -389,9 +519,12 @@ def create_app(
     library: ModelLibrary | None = None,
     translation: TranslationService | None = None,
     providers: ProviderStore | None = None,
+    remote: RemoteController | None = None,
 ) -> FastAPI:
     """backend/tokenizer/translation fixos servem para os testes. Sem eles, cada
-    aventura usa o backend e o tokenizer das suas configurações."""
+    aventura usa o backend e o tokenizer das suas configurações.
+    remote é o controlador do modo remoto (desktop.py e run.py criam um); sem
+    ele, o jogo só atende esta máquina."""
     config = config or AppConfig.from_env()
     data_dir = config.data_dir or user_data_dir()
     providers = providers or ProviderStore(data_dir / "providers.json", defaults={"openai_compat": config.compat_url})
@@ -418,7 +551,10 @@ def create_app(
             backends = {"ollama": OllamaClient(config.ollama_url, timeout=config.request_timeout)}
             for pid in ("openai_compat", "openai", "anthropic", "9router"):
                 backends[pid] = make_backend(pid)
-    storage = storage or StorageManager(config.saves_dir)
+    sync = StorySync()
+    # Toda gravação passa a contar para a sincronização entre aparelhos.
+    storage = TrackedStorage(storage or StorageManager(config.saves_dir), sync)
+    logging.getLogger("uvicorn.access").addFilter(_QUIET_SYNC)
     engine = StoryEngine(backends, tokenizer)
     gpt2 = tokenizer or get_tokenizer("gpt2")
     translation = translation or TranslationService(ArgosLibrary(data_dir / "translators"), backends)
@@ -437,24 +573,37 @@ def create_app(
             raise HTTPException(503, "O gerenciamento de modelos precisa do backend Ollama.")
         return library
 
-    app = FastAPI(title="AI Dungeon Classic", version=__version__)
+    # Sem /docs, /redoc e /openapi.json: ninguém usa, e seriam mais páginas expostas.
+    app = FastAPI(title="AI Dungeon Classic", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    # Guarda de acesso, antes de qualquer rota: pela porta remota só passa aparelho
+    # pareado e só para as rotas de jogo; pela local, recusa Host e Origin de fora.
+    app.add_middleware(RemoteGuard)
+    app.state.remote = None
+    if remote is not None:
+        remote.attach(app)  # o segundo servidor entrega esta mesma aplicação
     lock = threading.Lock()
     app.state.lock = lock
     app.state.engine = engine
     app.state.storage = storage
     app.state.backends = backends
+    app.state.sync = sync
 
     @contextmanager
-    def exclusive():
-        """Uma operação por vez: impede gerações simultâneas no mesmo histórico."""
+    def exclusive(story_id: str | None = None):
+        """Uma operação por vez: impede gerações simultâneas no mesmo histórico.
+        story_id é a aventura da operação: os outros aparelhos que a têm aberta
+        ficam sabendo (GET /api/sync) desde já, mesmo antes de a geração começar
+        (por exemplo, enquanto a entrada do jogador ainda é traduzida)."""
         if not lock.acquire(blocking=False):
-            raise HTTPException(409, "Já existe uma geração em andamento. Aguarde.")
+            raise GenerationBusy
+        sync.busy_story_id = story_id
         # Um Parar antigo não vale para esta operação; um Parar que chegar a partir
         # daqui (ainda traduzindo a entrada, antes da geração) vale.
         engine.cancel_requested.clear()
         try:
             yield
         finally:
+            sync.busy_story_id = None  # antes de soltar: trava livre nunca aparece com aventura
             lock.release()
 
     live = LiveFeed()
@@ -502,6 +651,33 @@ def create_app(
             return {"version": v, "unchanged": True}
         return live.snapshot()
 
+    @app.get("/api/sync")
+    def sync_view(story: str | None = Query(None, max_length=64), rev: int | None = None, seq: int | None = None):
+        """O que mudou desde a última consulta? Cada página pergunta a cada 2 segundos
+        para acompanhar os outros aparelhos; por isso é barata: só memória, sem
+        abrir arquivo e sem esperar a trava de geração.
+
+        rev é a revisão da aventura pedida (sobe a cada gravação dela) e seq conta
+        as gravações e remoções de todas. Com story e rev iguais aos atuais e nada
+        em andamento, responde só {"unchanged": true, "rev"}; quem também manda
+        seq só recebe isso se nenhuma outra aventura mudou. latest é a aventura
+        gravada por último neste processo, e latest_seq, o seq daquela gravação
+        (a página compara com o seq de quando abriu a aventura dela)."""
+        busy = lock.locked()
+        view = sync.view(story)
+        if story is not None and not busy and rev == view["rev"] and (seq is None or seq == view["seq"]):
+            return {"unchanged": True, "rev": view["rev"]}
+        return {
+            "rev": view["rev"],
+            "busy": busy,
+            "busy_story_id": sync.busy_story_id if busy else None,
+            "live_version": live.version,
+            "translate_version": tfeed.version,
+            "latest": view["latest"],
+            "seq": view["seq"],
+            "latest_seq": view["latest_seq"],
+        }
+
     # -- tradução --------------------------------------------------------------
 
     def tr(settings: TranslationSettings, text: str, src: str, tgt: str, on_stream=None) -> str:
@@ -542,12 +718,18 @@ def create_app(
             return ARGOS_FOR_ACTS
         return None
 
-    def payload(story: Story, report: GenerationReport | None = None, error: str | None = None):
+    def payload(story: Story, report: GenerationReport | None = None, error: str | None = None,
+                rev: int | None = None):
+        """rev é a revisão desta cópia da aventura: a página a guarda e pergunta a
+        GET /api/sync se já existe outra. Quem leu o arquivo fora da trava de
+        geração passa a revisão que viu ANTES de ler (assim, no pior caso, a
+        página busca de novo; nunca fica com uma cópia velha achando que é a atual)."""
         return {
             "story": story.to_dict(),
             "report": report.to_dict() if report else None,
             "error": error,
             "display": build_display(story) if story.settings.translation.enabled else None,
+            "rev": sync.rev(story.id) if rev is None else rev,
         }
 
     # -- erros -----------------------------------------------------------------
@@ -578,12 +760,21 @@ def create_app(
     async def _http_error(request: Request, exc: HTTPException):
         return JSONResponse(status_code=exc.status_code, content={"error": exc.detail, "kind": "http"})
 
+    @app.exception_handler(GenerationBusy)
+    async def _busy(request: Request, exc: GenerationBusy):
+        return JSONResponse(status_code=409, content={"error": BUSY_MESSAGE, "kind": "busy"})
+
+    @app.exception_handler(StaleStory)
+    async def _stale(request: Request, exc: StaleStory):
+        return JSONResponse(status_code=409, content={"error": STALE_MESSAGE, "kind": "stale"})
+
     # -- status, backends e presets -----------------------------------------------
 
     @app.get("/api/status")
-    def status(backend: str = "ollama", model: str | None = None):
+    def status(request: Request, backend: str = "ollama", model: str | None = None):
         st = backend_or_400(backend).status(model or config.model)
         return {
+            "remote_client": is_remote_request(request),
             "app_version": __version__,
             "backend": st.backend,
             "reachable": st.reachable,
@@ -643,6 +834,39 @@ def create_app(
             "suggested": suggest_preset(model or "", backend) if (model or backend != "ollama") else "classic_2019",
         }
 
+    # -- modo remoto -------------------------------------------------------------
+
+    def remote_or_400() -> RemoteController:
+        controller = app.state.remote
+        if controller is None:
+            raise HTTPException(400, "Este modo de abrir o jogo não oferece o acesso pela rede local.")
+        return controller
+
+    @app.get("/api/remote")
+    def remote_status():
+        """Painel Remoto (só no PC: a guarda recusa estas rotas pela porta remota)."""
+        controller = app.state.remote
+        if controller is None:
+            return {"available": False, "enabled": False, "running": False, "port": None, "urls": [],
+                    "pair_urls": [], "qr_svg": None, "error": None, "note": None}
+        return {"available": True, **controller.status()}
+
+    @app.post("/api/remote")
+    def remote_update(body: RemoteIn):
+        """{"enabled": true|false} liga ou desliga; {"rotate": true} troca o segredo
+        de pareamento (todo aparelho precisa abrir o link novo)."""
+        controller = remote_or_400()
+        if body.rotate:
+            controller.rotate()
+        if body.enabled is not None:
+            controller.set_enabled(body.enabled)
+        return {"available": True, **controller.status()}
+
+    @app.get("/api/remote-client")
+    def remote_client(request: Request):
+        """A página pergunta se foi aberta por outro aparelho, para esconder o que só vale no PC."""
+        return {"remote": is_remote_request(request)}
+
     # -- provedores de API -------------------------------------------------------
 
     @app.get("/api/providers")
@@ -674,12 +898,15 @@ def create_app(
 
     @app.get("/api/stories/latest")
     def latest_story():
-        story = storage.latest()
-        return payload(story) if story else {"story": None, "report": None, "error": None, "display": None}
+        items = storage.list()
+        if not items:
+            return {"story": None, "report": None, "error": None, "display": None, "rev": None}
+        return get_story(items[0]["id"])
 
     @app.get("/api/stories/{story_id}")
     def get_story(story_id: str):
-        return payload(storage.load(story_id))
+        rev = sync.rev(story_id)  # antes de ler: ver payload()
+        return payload(storage.load(story_id), rev=rev)
 
     @app.post("/api/stories")
     def new_story(body: NewStoryIn):
@@ -693,6 +920,7 @@ def create_app(
                 body.title, texts["context"], texts["opening"], texts["memory"],
                 model=model, preset=body.preset or suggest_preset(model, body.backend), backend=body.backend,
             )
+            sync.busy_story_id = story.id  # a trava agora tem aventura (ver exclusive)
             story.settings.translation = tsettings
             story.settings.prompt.language = body.narration_language
             validate_narration_language(story.settings, backend_or_400(story.backend))
@@ -716,7 +944,7 @@ def create_app(
 
     @app.post("/api/stories/{story_id}/act")
     def act(story_id: str, body: ActIn):
-        with exclusive():
+        with exclusive(story_id):
             story = storage.load(story_id)
             validate_narration_language(story.settings, backend_or_400(story.backend))
             text, typed = body.text, None
@@ -734,9 +962,10 @@ def create_app(
             return payload(story, report, _join(None if report.accepted else report.message, warning))
 
     @app.post("/api/stories/{story_id}/retry")
-    def retry(story_id: str):
-        with exclusive():
+    def retry(story_id: str, body: ExpectIn | None = None):
+        with exclusive(story_id):
             story = storage.load(story_id)
+            check_expected(story, body)
             validate_narration_language(story.settings, backend_or_400(story.backend))
             report = run_generation(story, lambda: engine.retry(story))
             warning = None
@@ -746,9 +975,10 @@ def create_app(
             return payload(story, report, _join(None if report.accepted else report.message, warning))
 
     @app.post("/api/stories/{story_id}/undo")
-    def undo(story_id: str):
-        with exclusive():
+    def undo(story_id: str, body: ExpectIn | None = None):
+        with exclusive(story_id):
             story = storage.load(story_id)
+            check_expected(story, body)
             engine.undo(story)
             warning = refresh_display(story)
             storage.save(story)
@@ -757,7 +987,7 @@ def create_app(
     @app.delete("/api/stories/{story_id}")
     def delete_story(story_id: str):
         """Tira a aventura da lista. Ela vai para a Lixeira do Windows (dá para restaurar)."""
-        with exclusive():
+        with exclusive(story_id):
             where = storage.delete(story_id)
             return {"deleted": story_id, "where": where, "stories": storage.list()}
 
@@ -831,7 +1061,9 @@ def create_app(
 
     @app.put("/api/stories/{story_id}/settings")
     def update_settings(story_id: str, body: SettingsIn):
-        with exclusive():
+        """Só os campos enviados mudam: cada aparelho manda o que o jogador alterou
+        nele, e o resto fica como o outro aparelho deixou."""
+        with exclusive(story_id):
             story = storage.load(story_id)
             before = (story.backend, story.model)
             if body.backend is not None:
@@ -852,7 +1084,7 @@ def create_app(
     @app.patch("/api/stories/{story_id}")
     def update_story(story_id: str, body: StoryPatchIn):
         """Título, contexto permanente, memória e abertura (em inglês ou português)."""
-        with exclusive():
+        with exclusive(story_id):
             story = storage.load(story_id)
             fields = body.model_dump(exclude_none=True, exclude={"language", "canonical"})
             for name in ("context", "memory", "opening"):
@@ -878,8 +1110,9 @@ def create_app(
     @app.put("/api/stories/{story_id}/turns/{turn_id}/version")
     def select_version(story_id: str, turn_id: str, body: VersionIn):
         """Escolhe qual resposta guardada (Tentar de novo) vale para o turno."""
-        with exclusive():
+        with exclusive(story_id):
             story = storage.load(story_id)
+            check_expected(story, body)
             engine.select_version(story, turn_id, body.index)
             warning = refresh_display(story)
             storage.save(story)
@@ -887,8 +1120,11 @@ def create_app(
 
     @app.put("/api/stories/{story_id}/turns/{turn_id}")
     def edit_turn(story_id: str, turn_id: str, body: TurnEditIn):
-        with exclusive():
+        with exclusive(story_id):
             story = storage.load(story_id)
+            # Antes de tudo (até de procurar o turno): com a aventura mudada, o aviso
+            # certo é esse, e nada é traduzido nem alterado.
+            check_expected(story, body)
             try:
                 previous = story.turns[story.find_turn(turn_id)]
             except KeyError:
@@ -1007,9 +1243,10 @@ def create_app(
             while len(story.passage_translations) > PASSAGE_TRANSLATIONS_MAX:
                 story.passage_translations.pop(next(iter(story.passage_translations)))
             storage.save(story)
+            rev = sync.rev(story_id)  # a página que pediu não precisa buscar a aventura por causa disto
         finally:
             lock.release()
-        return {"key": k, **entry}
+        return {"key": k, **entry, "rev": rev}
 
     @app.get("/api/translators")
     def translators():

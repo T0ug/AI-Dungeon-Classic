@@ -4,6 +4,8 @@ Antes de subir o servidor, verifica o Ollama. Se ele estiver fechado e houver
 um instalado no Windows, inicia-o (e o encerra ao sair).
 Opções: --port 8000, --no-browser, --check (só verifica e sai).
 Para jogar em janela própria, sem navegador, use desktop.bat.
+O botão Remoto da página liga um segundo servidor para a rede local
+(app/remote.py); o navegador deste PC continua em 127.0.0.1.
 """
 
 from __future__ import annotations
@@ -76,15 +78,30 @@ def main() -> int:
 
     import uvicorn
 
+    from app.paths import user_data_dir
+    from app.remote import RemoteController
     from app.server import create_app
 
+    # Modo remoto (botão Remoto): um segundo servidor para a rede local, ligado e
+    # desligado pela página. remote.json fica na mesma pasta do providers.json.
+    remote = RemoteController((config.data_dir or user_data_dir()) / "remote.json", reserved_ports=(config.port,))
+    app = create_app(config, ollama_manager=manager, remote=remote)
+
+    # O navegador deste PC abre sempre em 127.0.0.1, com ou sem modo remoto.
     url = f"http://{config.host}:{config.port}"
     print(f"\nAI Dungeon Classic em {url}  (Ctrl+C para sair)")
+    if remote.start_if_enabled():
+        links = remote.status()["urls"]
+        print(f"Modo remoto ligado: {', '.join(links) if links else 'nenhuma rede local encontrada'}"
+              "  (o link de pareamento aparece no botão Remoto)")
+    elif remote.enabled and remote.error:
+        print(f"  [!!] {remote.error}")
     if not args.no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     try:
-        uvicorn.run(create_app(config, ollama_manager=manager), host=config.host, port=config.port, log_level="warning")
+        uvicorn.run(app, host=config.host, port=config.port, log_level="warning")
     finally:
+        remote.stop()  # fecha a porta da rede local; a escolha ligado/desligado fica salva
         manager.stop()  # só encerra se foi o jogo que iniciou
     return 0
 

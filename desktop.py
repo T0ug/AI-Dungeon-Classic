@@ -3,6 +3,8 @@
 Sobe o servidor do jogo numa porta livre de 127.0.0.1, garante o Ollama
 (o que já estiver aberto, o instalado no Windows ou o embutido) e abre a
 janela. Ao fechar a janela, encerra o servidor e o Ollama que ele iniciou.
+Com o modo remoto ligado (botão Remoto), um segundo servidor atende a rede
+local para jogar pelo celular (app/remote.py).
 
 No app instalado, as aventuras ficam em %APPDATA%\\AI Dungeon Classic\\saves.
 Rodando pelo código-fonte (desktop.bat), usa a mesma pasta saves/ do start.bat.
@@ -71,6 +73,7 @@ def main() -> int:
 
     from app.config import AppConfig
     from app.ollama_manager import OllamaManager
+    from app.remote import RemoteController
     from app.server import create_app
 
     config = AppConfig.from_env()  # já respeita AIDC_SAVES_DIR
@@ -85,7 +88,10 @@ def main() -> int:
     # Em paralelo: a janela abre logo e mostra "iniciando o Ollama…" se preciso.
     threading.Thread(target=manager.ensure_running, name="ollama", daemon=True).start()
 
-    app = create_app(config, ollama_manager=manager)
+    # Modo remoto (botão Remoto): um segundo servidor para a rede local, ligado e
+    # desligado pela página. remote.json fica na mesma pasta do providers.json.
+    remote = RemoteController((config.data_dir or data) / "remote.json", reserved_ports=(config.port,))
+    app = create_app(config, ollama_manager=manager, remote=remote)
     server = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=config.port, log_config=None,
         loop="asyncio", http="h11", ws="none", lifespan="off",
@@ -100,6 +106,9 @@ def main() -> int:
             return 1
         time.sleep(0.05)
     logging.info("servidor em http://127.0.0.1:%s, saves em %s", config.port, config.saves_dir)
+    # Se o jogador deixou o modo remoto ligado, ele volta junto com o jogo. Em
+    # paralelo: a janela não espera por isso (uma falha aparece no painel Remoto).
+    threading.Thread(target=remote.start_if_enabled, name="remote-start", daemon=True).start()
 
     import webview
 
@@ -121,6 +130,7 @@ def main() -> int:
     finally:
         logging.info("janela fechada; encerrando")
         server.should_exit = True
+        remote.stop()  # fecha a porta da rede local; a escolha ligado/desligado fica salva
         manager.stop()
         server_thread.join(timeout=5)
         logging.info("encerrado")

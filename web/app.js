@@ -74,6 +74,11 @@ async function api(method, url, body) {
   }
   let data = null;
   try { data = await res.json(); } catch { /* sem corpo */ }
+  if (res.status === 401 && data && data.kind === "pairing") {
+    // Aparelho remoto que perdeu o acesso (o PC trocou o link): ao recarregar, o
+    // servidor mostra a página que explica como conectar de novo.
+    window.location.reload();
+  }
   if (!res.ok) {
     let message = data && data.error;
     if (!message && data && Array.isArray(data.detail)) {
@@ -161,43 +166,51 @@ function showNotice(text, kind = "info") {
   box.textContent = text;
   box.className = `notice ${kind}`;
   box.hidden = false;
+  state.waitNotice = false; // outro aviso tomou o lugar do "o jogo está ocupado" (ver mutate)
 }
 
 function hideNotice() {
   $("notice").hidden = true;
+  state.waitNotice = false;
 }
 
 function setBusy(busy) {
   state.busy = busy;
-  $("cursor").hidden = !busy;
+  // Outro aparelho gerando nesta aventura trava os mesmos controles (ver setRemoteBusy).
+  const locked = busy || state.remoteBusy;
+  $("cursor").hidden = !locked;
   const hasStory = Boolean(state.story && state.story.id);
   const hasTurns = hasStory && state.story.turns.length > 0;
+  // Abrir ou criar outra aventura só espera a jogada desta página.
   for (const id of ["btn-new", "btn-empty-new", "btn-load", "btn-models"]) $(id).disabled = busy;
-  for (const id of ["btn-continue", "btn-memory", "btn-edit", "btn-preview"]) $(id).disabled = busy || !hasStory;
-  // Durante a geração, Enviar vira Parar.
+  for (const id of ["btn-continue", "btn-memory", "btn-edit", "btn-preview"]) $(id).disabled = locked || !hasStory;
+  // Durante a geração (desta página ou de outro aparelho), Enviar vira Parar.
   const send = $("btn-send");
-  send.classList.toggle("stop", busy);
-  send.textContent = busy ? (state.stopping ? "Parando…" : "Parar") : "Enviar";
-  send.title = busy ? "Interrompe o modelo. Pensando: nada é salvo. Narrando: fica o trecho já escrito." : "";
-  send.disabled = busy ? Boolean(state.stopping) : !hasStory;
-  if (!busy) state.stopping = false;
-  $("btn-retry").disabled = busy || !hasTurns;
-  $("btn-undo").disabled = busy || !hasTurns;
-  input.disabled = busy || !hasStory;
-  $("raw-baseline").disabled = busy || !hasStory;
-  $("quick-model").disabled = busy || !hasStory;
-  $("quick-translation").disabled = busy || !hasStory;
-  document.querySelectorAll(".mode").forEach((b) => (b.disabled = busy));
+  send.classList.toggle("stop", locked);
+  send.textContent = locked ? (state.stopping ? "Parando…" : "Parar") : "Enviar";
+  send.title = locked ? "Interrompe o modelo. Pensando: nada é salvo. Narrando: fica o trecho já escrito." : "";
+  send.disabled = locked ? Boolean(state.stopping) : !hasStory;
+  if (!locked) state.stopping = false;
+  $("btn-retry").disabled = locked || !hasTurns;
+  $("btn-undo").disabled = locked || !hasTurns;
+  input.disabled = locked || !hasStory;
+  $("raw-baseline").disabled = locked || !hasStory;
+  $("quick-model").disabled = locked || !hasStory;
+  $("quick-translation").disabled = locked || !hasStory;
+  document.querySelectorAll(".mode").forEach((b) => (b.disabled = locked));
   if (busy) {
     state.reasoningView = "live"; // a nova geração aparece ao vivo no painel
     // um parágrafo traduzido pelo balão volta ao original enquanto recebe a prévia
     if (state.story && storyEl.querySelector("p.translated")) renderStory();
     startLivePoll();
     scrollToEnd(true);
+  } else if (state.remoteBusy) {
+    startLivePoll(); // a narração e o raciocínio do outro aparelho aparecem aqui
   } else {
     clearLiveStory();
     if (state.passagesHeld) renderStory(); // a geração falhou: devolve as traduções
   }
+  renderSyncStatus();
   renderReasoning();
 }
 
@@ -240,10 +253,14 @@ function clearLiveStory() {
 
 function renderLiveStory() {
   const live = liveForStory();
-  if (!state.busy || !live || !live.active || !live.action) {
-    if (!state.busy) clearLiveStory();
+  const locked = state.busy || state.remoteBusy; // a jogada pode ser de outro aparelho
+  if (!locked || !live || !live.active || !live.action) {
+    // Com a trava ainda presa, a prévia fica: o texto final chega logo depois.
+    if (!locked) clearLiveStory();
     return;
   }
+  // Na jogada de outro aparelho, a tela só acompanha o texto se o leitor já estava no fim.
+  const follow = state.busy || nearBottom();
   const { text, thinking, retry } = liveNarration(live);
   const action = live.action;
   const ghost = $("live-ghost");
@@ -300,13 +317,20 @@ function renderLiveStory() {
       : translated ? "prévia em inglês; a tradução aparece quando a narração terminar" : "";
   if (note) ghost.append(el("p", "live-note", note));
   ghost.hidden = !ghost.childNodes.length;
-  scrollToEnd();
+  if (follow) scrollToEnd();
 }
 
 function scrollToEnd(force = false) {
   if (!force && !$("autoscroll").checked) return;
   const main = $("main");
   main.scrollTop = main.scrollHeight;
+}
+
+// O leitor está no fim da história (ou perto)? Só então a tela rola sozinha
+// quando o texto novo vem de outro aparelho.
+function nearBottom() {
+  const main = $("main");
+  return main.scrollHeight - main.scrollTop - main.clientHeight < 80;
 }
 
 // ---- história ---------------------------------------------------------------
@@ -406,7 +430,7 @@ function versionControl(turn) {
     const b = el("button", "ver-btn", label);
     b.type = "button";
     b.title = hint;
-    b.disabled = target < 0 || target >= total || state.busy;
+    b.disabled = target < 0 || target >= total || state.busy || state.remoteBusy;
     b.addEventListener("click", (e) => {
       e.stopPropagation(); // não abre a tradução nem a edição do trecho
       selectVersion(turn.id, target);
@@ -420,14 +444,14 @@ function versionControl(turn) {
 }
 
 async function selectVersion(turnId, index) {
-  if (state.busy || !state.story || !state.story.id) return;
+  if (state.busy || state.remoteBusy || !state.story || !state.story.id) return;
   if ($("edit-dialog").open && state.editTarget && state.editTarget.turnId === turnId) {
     // o formulário de edição mostra a versão atual deste turno: fecha antes de trocar
     if (!canLeave("right", null)) return;
     closeView("edit-dialog");
   }
   try {
-    await mutate(() => api("PUT", `/api/stories/${state.story.id}/turns/${turnId}/version`, { index }));
+    await mutate(() => api("PUT", `/api/stories/${state.story.id}/turns/${turnId}/version`, { index, ...expectFields() }));
   } catch { /* aviso já exibido */ }
 }
 
@@ -471,7 +495,7 @@ function passageLanguage(node) {
 // do turno refeito no Tentar de novo) fica no original: a prévia em inglês entra
 // nele. A tradução volta quando a página redesenha depois da geração.
 function paragraphsInPlay() {
-  if (!state.busy || !state.story) return new Set();
+  if (!(state.busy || state.remoteBusy) || !state.story) return new Set();
   const turns = state.story.turns || [];
   const held = new Set();
   const lastEl = storyEl.lastElementChild;
@@ -583,8 +607,10 @@ async function translatePassage(key) {
   passage.node.classList.add("loading");
   state.passagesInFlight += 1;
   startTranslationPoll(); // o português aparece no parágrafo enquanto é escrito
+  const storyId = state.story.id;
   try {
-    const out = await api("POST", `/api/stories/${state.story.id}/passages/translate`, body);
+    const out = await api("POST", `/api/stories/${storyId}/passages/translate`, body);
+    noteOwnSave(storyId, out.rev);
     passageMap(); // garante o cache desta aventura
     state.passageCache.entries[out.key] = { text: out.text, translator: out.translator, tgt: out.tgt };
     state.passageOriginal.delete(out.key);
@@ -711,6 +737,7 @@ async function ensureTranslations() {
   try {
     // O servidor traduz o bloco mais novo que falta e grava; a página pede o próximo.
     const data = await api("POST", `/api/stories/${storyId}/translate`);
+    noteOwnSave(storyId, data.rev);
     if (state.story && state.story.id === storyId) {
       // Só as traduções: não mexe no relatório da última geração, no formulário de
       // Configurações nem na rolagem (isto roda sozinho, depois de cada jogada).
@@ -789,8 +816,17 @@ function showTranslationProgress(key, text) {
 function applyPayload(data) {
   const previousId = state.story && state.story.id;
   state.story = data.story;
-  // Memória e Editar pertencem a uma aventura: não podem salvar na próxima.
-  if (previousId !== (state.story && state.story.id)) closeStoryForms();
+  if (previousId !== (state.story && state.story.id)) {
+    // Memória e Editar pertencem a uma aventura: não podem salvar na próxima.
+    closeStoryForms();
+    // O que se sabia dos outros aparelhos também valia para a aventura anterior.
+    state.remoteBusy = false;
+    state.refocusInput = false;
+    state.syncSeqBase = null;
+    state.otherDismissed = null;
+    showOtherStory(null);
+  }
+  state.syncRev = data.rev ?? null; // a revisão desta cópia (ver a sincronização entre aparelhos)
   state.display = data.display || null;
   state.lastReport = data.report || null;
   if (state.story && state.story.id) localStorage.setItem(STORY_KEY, state.story.id);
@@ -805,12 +841,22 @@ function applyPayload(data) {
 }
 
 // Executa uma chamada que muda a história, cuidando do estado ocupado.
+// Devolve null quando nada foi pedido (página ocupada) ou quando a resposta se
+// perdeu no caminho: aí a página se recupera sozinha (ver startRecovery).
 async function mutate(request, { okMessage, keepInput = true } = {}) {
   if (state.busy) return null;
+  if (state.remoteBusy) {
+    showNotice("Outro aparelho está gerando nesta aventura. Aguarde ele terminar.", "warn");
+    return null;
+  }
   hideNotice();
+  const ticket = ++state.busyTicket;
+  const before = { id: state.story && state.story.id, rev: state.syncRev, ...expectFields() };
+  state.pending = { finish: () => recoverStory(before, !keepInput) };
   setBusy(true);
   try {
     const data = await request();
+    if (ticket !== state.busyTicket) return null; // pedido dado por perdido: a página já se atualizou
     state.busy = false;
     applyPayload(data);
     if (data.error) showNotice(data.error, "warn");
@@ -821,23 +867,50 @@ async function mutate(request, { okMessage, keepInput = true } = {}) {
     }
     return data;
   } catch (err) {
-    showNotice(err.message, "error");
+    if (ticket !== state.busyTicket) return null;
+    if (err.status === 0 && !state.syncOff) {
+      // Sem resposta: o servidor pode ter concluído o pedido mesmo assim. Nada de
+      // erro na tela nem de história velha: a página espera e busca o resultado.
+      startRecovery(true);
+      return null;
+    }
+    const kind = err.data && err.data.kind;
+    if (err.status === 409 && kind === "busy") {
+      // O texto digitado não se perde: a caixa só é limpa quando a jogada vale.
+      showNotice("O jogo está ocupado com outra geração (talvez em outro aparelho). O que você escreveu continua "
+        + "na caixa de texto; envie de novo quando ela terminar.", "warn");
+      state.waitNotice = true; // a sincronização troca este aviso quando a outra geração terminar
+    } else showNotice(err.message, kind === "stale" ? "warn" : "error");
+    // 409: esta página estava atrasada. Atualiza já (assim que os controles forem soltos, logo abaixo).
+    if (err.status === 409) setTimeout(syncTick, 0);
     if (err.status === 0 || err.status >= 500) refreshStatus();
     throw err;
   } finally {
-    setBusy(false);
+    if (ticket === state.busyTicket) {
+      state.pending = null;
+      state.recovery = null;
+      setBusy(false);
+    }
   }
 }
 
 // ---- ações do jogador -------------------------------------------------------
 
+// O que esta página mostra agora, para as operações que apagam ou trocam turnos:
+// se outro aparelho jogou no meio, o servidor recusa (409 "stale") em vez de
+// desfazer ou descartar o que ele criou.
+function expectFields() {
+  const turns = (state.story && state.story.turns) || [];
+  return { expect_turns: turns.length, expect_last: turns.length ? turns[turns.length - 1].id : null };
+}
+
 async function generate(kind) {
-  if (state.busy || !state.story) return;
+  if (state.busy || state.remoteBusy || !state.story) return;
   const text = input.value;
   if (kind === "act" && !text.trim()) kind = "continue"; // Enter vazio = continuar, como no original
   const id = state.story.id;
   const request = {
-    retry: () => api("POST", `/api/stories/${id}/retry`),
+    retry: () => api("POST", `/api/stories/${id}/retry`, expectFields()),
     continue: () => api("POST", `/api/stories/${id}/act`, { mode: "continue", text: "" }),
     act: () => api("POST", `/api/stories/${id}/act`, { mode: state.mode, text }),
   }[kind];
@@ -849,10 +922,11 @@ async function generate(kind) {
 
 // Botão Parar: o servidor interrompe a geração; a resposta da jogada chega em
 // seguida (com o trecho já narrado, ou sem turno novo se o modelo só pensava).
+// Vale também para a geração pedida por outro aparelho: o Parar do servidor é um só.
 async function stopGeneration() {
-  if (!state.busy || state.stopping) return;
+  if (!(state.busy || state.remoteBusy) || state.stopping) return;
   state.stopping = true;
-  setBusy(true);
+  setBusy(state.busy);
   try {
     const r = await api("POST", "/api/stop");
     if (!r || !r.stopping) { // nada rodando no servidor: o botão volta a ser Parar
@@ -869,7 +943,7 @@ async function stopGeneration() {
 async function undo() {
   if (!state.story) return;
   try {
-    await mutate(() => api("POST", `/api/stories/${state.story.id}/undo`), { okMessage: "Último turno desfeito." });
+    await mutate(() => api("POST", `/api/stories/${state.story.id}/undo`, expectFields()), { okMessage: "Último turno desfeito." });
   } catch { /* aviso já exibido */ }
 }
 
@@ -907,9 +981,35 @@ function displayTextFor(turnId) {
   return unit ? unit.pt || "" : "";
 }
 
+// O texto salvo que o formulário de edição mostra (abertura ou turno), para saber
+// se outro aparelho o alterou enquanto o formulário estava aberto.
+function editSource(kind, turn) {
+  if (kind === "opening") return { action: state.story.opening, result: turn ? turn.result : "" };
+  return { action: turn.action_formatted, result: turn.result };
+}
+
+// O formulário de edição aberto passa a valer para a aventura como está agora:
+// quantos turnos vêm depois do trecho e o que o servidor deve encontrar ao salvar.
+function retargetEdit(target) {
+  const turns = state.story.turns;
+  const index = turns.findIndex((t) => t.id === target.turnId);
+  target.expect = expectFields();
+  target.later = index < 0 ? 0 : turns.length - 1 - index;
+  $("edit-after").hidden = target.later === 0;
+  $("edit-after-legend").textContent = `${target.later} turno(s) depois deste`;
+}
+
+// Aviso dentro do formulário (Memória ou Editar): em tela estreita o painel cobre
+// os avisos de baixo da história.
+function formStale(view, text) {
+  const line = $(view).querySelector(".form-stale");
+  line.textContent = text;
+  line.hidden = !text;
+}
+
 function openEditDialog(key) {
   const story = state.story;
-  if (!story || state.busy) return;
+  if (!story || state.busy || state.remoteBusy) return;
   if (!canLeave("right", "edit-dialog")) return; // outro trecho com texto não salvo aberto
   const form = $("edit-form");
   let target;
@@ -953,7 +1053,11 @@ function openEditDialog(key) {
   // a versão (Tentar de novo) que o formulário mostra: salvar só vale para ela
   const shown = story.turns.find((t) => t.id === target.turnId);
   target.version = shown ? shown.active_version || 0 : 0;
+  // A aventura como estava ao abrir: se outro aparelho mexer nela, salvar avisa antes.
+  target.expect = expectFields();
+  target.source = editSource(target.kind, shown);
   delete form.dataset.dirty;
+  formStale("edit-dialog", "");
   state.editTarget = target;
 
   $("edit-title").textContent = target.title;
@@ -986,16 +1090,38 @@ async function saveEdit(event) {
     closeView("edit-dialog"); // a aventura mudou desde que o formulário abriu
     return;
   }
-  const current = target.turnId && state.story.turns.find((t) => t.id === target.turnId);
-  if (current && (current.active_version || 0) !== target.version) {
-    // Trocou a versão com o formulário aberto: salvar gravaria por cima da outra.
-    $("edit-error").textContent = "A resposta exibida foi trocada por outra versão. Feche e abra a edição de novo.";
+  const refuse = (text) => {
+    $("edit-error").textContent = text;
     $("edit-error").hidden = false;
+  };
+  const current = target.turnId && state.story.turns.find((t) => t.id === target.turnId);
+  if (target.turnId && !current) {
+    // Outro aparelho desfez o turno ou gerou outra resposta no lugar dele.
+    refuse("Este trecho não existe mais: foi desfeito ou gerado de novo em outro aparelho. Feche a edição.");
     return;
   }
-  if (state.busy) {
-    $("edit-error").textContent = "Aguarde a geração em andamento terminar para salvar.";
-    $("edit-error").hidden = false;
+  if (current && (current.active_version || 0) !== target.version) {
+    // Trocou a versão com o formulário aberto: salvar gravaria por cima da outra.
+    refuse("A resposta exibida foi trocada por outra versão. Feche e abra a edição de novo.");
+    return;
+  }
+  const source = editSource(target.kind, current);
+  if (source.action !== target.source.action || source.result !== target.source.result) {
+    // Salvar gravaria por cima do que o outro aparelho escreveu, sem o jogador ter visto.
+    refuse("Este trecho foi alterado em outro aparelho. Feche e abra a edição de novo para ver o texto atual.");
+    return;
+  }
+  if (state.busy || state.remoteBusy) {
+    refuse("Aguarde a geração em andamento terminar para salvar.");
+    return;
+  }
+  const now = expectFields();
+  if (now.expect_turns !== target.expect.expect_turns || now.expect_last !== target.expect.expect_last) {
+    // Turnos entraram ou saíram com o formulário aberto: a conta de "turnos depois
+    // deste" mudou. Mostra a nova e só salva (ou descarta) no próximo clique.
+    retargetEdit(target);
+    formStale("edit-dialog", ""); // o aviso abaixo diz o mesmo e o que fazer
+    refuse(`${STALE_TEXT} Confira os turnos seguintes e salve de novo.`);
     return;
   }
   const id = state.story.id;
@@ -1012,12 +1138,12 @@ async function saveEdit(event) {
   if (target.kind === "opening") {
     if (actionChanged) steps.push(() => api("PATCH", `/api/stories/${id}`, { opening: action, language: actionLanguage, canonical: true }));
     if (target.turnId && (resultChanged || discard)) {
-      const body = { discard_after: discard, version: target.version };
+      const body = { discard_after: discard, version: target.version, ...target.expect };
       if (resultChanged) Object.assign(body, { result, result_language: resultLanguage });
       steps.push(() => api("PUT", `/api/stories/${id}/turns/${target.turnId}`, body));
     }
   } else if (actionChanged || resultChanged || discard || resultPt) {
-    const body = { discard_after: discard, version: target.version };
+    const body = { discard_after: discard, version: target.version, ...target.expect };
     if (resultPt) body.result_pt = resultPt;
     else if (resultChanged) Object.assign(body, { result, result_language: resultLanguage });
     if (target.hasAction && actionChanged) Object.assign(body, { action, action_language: actionLanguage });
@@ -1027,6 +1153,7 @@ async function saveEdit(event) {
     closeView("edit-dialog");
     return;
   }
+  $("edit-error").hidden = true; // o aviso da tentativa anterior não vale para esta
   try {
     const saved = await mutate(async () => {
       let data;
@@ -1064,7 +1191,9 @@ async function openMemoryDialog() {
   const form = $("memory-form");
   const translate = translationOn();
   delete form.dataset.dirty;
-  const snapshot = { storyId: story.id, title: story.title || "", fields: {} };
+  // source: os textos salvos ao abrir, para notar se outro aparelho os mudou no meio.
+  const snapshot = { storyId: story.id, title: story.title || "", fields: {},
+    source: { title: story.title || "", memory: story.memory || "", context: story.context || "" } };
   state.memoryTarget = snapshot;
   $("memory-lang").hidden = false;
   $("memory-lang").textContent = translate
@@ -1143,7 +1272,8 @@ async function saveMemory(event) {
     closeView("memory-dialog"); // a aventura mudou desde que o formulário abriu
     return;
   }
-  if (state.busy) {
+  if (state.busy || state.remoteBusy) {
+    formStale("memory-dialog", "Aguarde a geração em andamento terminar para salvar a memória.");
     showNotice("Aguarde a geração em andamento terminar para salvar a memória.", "warn");
     return;
   }
@@ -1152,8 +1282,21 @@ async function saveMemory(event) {
     text: form.elements[name].value, language: form.elements[`${name}_language`].value,
   };
   const patches = memoryPatches(snapshot, values);
-  closeView("memory-dialog");
-  if (!patches.length) return;
+  // Só os campos alterados aqui são enviados; se um deles também mudou em outro
+  // aparelho com o formulário aberto, salvar apagaria o texto de lá sem o jogador ver.
+  const clash = ["title", "memory", "context"].filter((name) =>
+    patches.some((patch) => name in patch) && (state.story[name] || "") !== snapshot.source[name]);
+  if (clash.length) {
+    const text = "Este texto foi alterado em outro aparelho com o formulário aberto. Copie o que você escreveu, "
+      + "feche e abra a Memória de novo para ver o texto atual.";
+    formStale("memory-dialog", text);
+    showNotice(text, "warn");
+    return;
+  }
+  if (!patches.length) {
+    closeView("memory-dialog");
+    return;
+  }
   const id = state.story.id;
   try {
     const data = await mutate(async () => {
@@ -1161,12 +1304,18 @@ async function saveMemory(event) {
       for (const patch of patches) result = await api("PATCH", `/api/stories/${id}`, patch);
       return result;
     });
-    if (data && !data.error) {
+    // Sem resposta (ou recusado: o jogo estava ocupado com outro aparelho), o
+    // formulário fica aberto: o que o jogador escreveu não se perde.
+    if (!data) return;
+    closeView("memory-dialog");
+    if (!data.error) {
       const info = el("span");
       await showTokenInfo(info);
       showNotice(`Memória salva. ${info.textContent}`);
     }
-  } catch { /* aviso já exibido */ }
+  } catch (err) {
+    formStale("memory-dialog", err.message); // o aviso de baixo pode estar coberto pelo painel
+  }
 }
 
 // ---- carregar, exportar e importar ------------------------------------------
@@ -1218,28 +1367,33 @@ function renderLoadList(items) {
   }
 }
 
+// A aventura aberta deixou de existir (apagada aqui ou em outro aparelho): abre a
+// mais recente que sobrou, ou a tela vazia.
+async function leaveDeletedStory() {
+  localStorage.removeItem(STORY_KEY);
+  state.story = null;
+  closeStoryForms();
+  state.display = null;
+  state.lastTurnIds = new Set();
+  state.syncRev = null;
+  state.remoteBusy = false;
+  const latest = await api("GET", "/api/stories/latest");
+  if (latest.story) applyPayload(latest);
+  else {
+    renderStory();
+    renderDebug(null);
+    fillQuickbar();
+    setBusy(false);
+  }
+}
+
 async function deleteStory(item) {
   if (state.busy) return;
   const question = `Apagar a aventura "${item.title}"?\n\nEla vai para a Lixeira do Windows, de onde dá para restaurar.`;
   if (!window.confirm(question)) return;
   try {
     const result = await api("DELETE", `/api/stories/${item.id}`);
-    if (state.story && state.story.id === item.id) {
-      // era a aventura aberta: abre a mais recente que sobrou (ou a tela vazia)
-      localStorage.removeItem(STORY_KEY);
-      state.story = null;
-      closeStoryForms();
-      state.display = null;
-      state.lastTurnIds = new Set();
-      const latest = await api("GET", "/api/stories/latest");
-      if (latest.story) applyPayload(latest);
-      else {
-        renderStory();
-        renderDebug(null);
-        fillQuickbar();
-        setBusy(false);
-      }
-    }
+    if (state.story && state.story.id === item.id) await leaveDeletedStory();
     renderLoadList(result.stories);
     showNotice(`Aventura "${item.title}" apagada (foi para: ${result.where}).`);
   } catch (err) {
@@ -1575,7 +1729,7 @@ function renderModels(data) {
     const info = el("div", "info");
     const meta = [formatBytes(model.size), model.family, model.parameter_size, model.quantization].filter(Boolean).join(" · ");
     info.append(el("div", "name", model.name), el("div", "meta", meta));
-    const remove = el("button", "small-btn", "Remover");
+    const remove = el("button", "small-btn pc-only", "Remover"); // baixar e remover: só no PC
     remove.type = "button";
     remove.addEventListener("click", () => removeModel(model.name));
     li.append(info, remove);
@@ -1597,7 +1751,7 @@ function renderModels(data) {
     li.append(info);
     if (entry.installed) li.append(el("span", "installed-tag", "instalado"));
     else {
-      const button = el("button", "", "Baixar");
+      const button = el("button", "pc-only", "Baixar");
       button.type = "button";
       button.disabled = busy;
       button.addEventListener("click", () => startPull(entry.source, entry.alias));
@@ -1623,7 +1777,8 @@ function renderPull(job) {
 }
 
 async function refreshModels() {
-  const info = await refreshOllamaLine();
+  // Num aparelho remoto, o estado do Ollama e o andamento do download são só do PC.
+  const info = state.remoteClient ? null : await refreshOllamaLine();
   if (info && !info.reachable) {
     $("models-installed").replaceChildren(el("li", "empty-row", "O Ollama não está respondendo."));
     $("models-catalog").replaceChildren();
@@ -1633,7 +1788,10 @@ async function refreshModels() {
   try {
     const data = await api("GET", "/api/models");
     renderModels(data);
-    if (data.job && !data.job.done) followPull();
+    if (data.job && !data.job.done) {
+      if (state.remoteClient) setTimeout(() => $("models-dialog").open && refreshModels(), 2000);
+      else followPull();
+    }
   } catch (err) {
     modelsError(err.message);
   }
@@ -1755,12 +1913,19 @@ function providerCard(p) {
     if (!Object.keys(body).length) return runTest();
     status.textContent = "Salvando…";
     try {
-      await api("PUT", `/api/providers/${p.id}`, body);
+      const listing = await api("PUT", `/api/providers/${p.id}`, body);
       key.value = "";
+      // Trocar o endereço para outro servidor sem mandar a chave apaga a chave salva
+      // (o servidor do jogo não a repassa a um endereço novo).
+      const now = Array.isArray(listing) ? listing.find((item) => item.id === p.id) : null;
+      const keyDropped = p.has_key && p.key_source === "salva" && now && !now.has_key;
       await loadMeta(true);
       await renderProviders();
       const fresh = [...$("providers-list").children].find((c) => c.querySelector("h4").textContent === p.label);
-      if (fresh) fresh.querySelector("button:nth-of-type(2)").click(); // testa logo em seguida
+      if (fresh && keyDropped) {
+        fresh.querySelector(".provider-status").textContent =
+          "Endereço trocado. A chave salva valia para o endereço antigo e foi apagada: cole a chave de novo e salve.";
+      } else if (fresh) fresh.querySelector("button:nth-of-type(2)").click(); // testa logo em seguida
     } catch (err) {
       status.textContent = err.message;
     }
@@ -1986,7 +2151,7 @@ function newStoryBody(raw) {
 async function startNewStory(event) {
   event.preventDefault();
   const form = $("new-form");
-  if (state.busy) {
+  if (state.busy || state.remoteBusy) {
     $("new-error").textContent = "Aguarde a geração em andamento terminar.";
     $("new-error").hidden = false;
     return;
@@ -2021,23 +2186,43 @@ async function startNewStory(event) {
   state.lastTurnIds = new Set();
   closeStoryForms();
   renderStory();
+  const restore = () => {
+    state.story = previous;
+    state.display = previousDisplay;
+    renderStory();
+  };
+  const ticket = ++state.busyTicket;
+  const seqBefore = state.syncSeq;
+  // Se a resposta se perder (celular em segundo plano), a aventura pode ter sido criada mesmo assim.
+  state.pending = {
+    finish: (sync) => recoverNewStory(sync, { seqBefore, previousId: previous && previous.id, title: body.title, restore }),
+    giveUp: restore,
+  };
   setBusy(true);
   try {
     const data = await api("POST", "/api/stories", body);
+    if (ticket !== state.busyTicket) return; // pedido dado por perdido: a página já se atualizou
     state.busy = false;
     state.lastTurnIds = new Set(["__new__"]); // anima a primeira geração
     applyPayload(data);
     if (data.error) showNotice(data.error, "warn");
     refreshStatus();
   } catch (err) {
-    state.story = previous;
-    state.display = previousDisplay;
-    renderStory();
+    if (ticket !== state.busyTicket) return;
+    if (err.status === 0 && !state.syncOff) {
+      startRecovery(true);
+      return;
+    }
+    restore();
     showNotice(err.message, "error");
     refreshStatus();
   } finally {
-    setBusy(false);
-    input.focus();
+    if (ticket === state.busyTicket) {
+      state.pending = null;
+      state.recovery = null;
+      setBusy(false);
+      input.focus();
+    }
   }
 }
 
@@ -2206,11 +2391,12 @@ async function showPreview() {
 
 const PANELS = {
   left: { el: "left-panel", home: "reasoning-panel", views: ["reasoning-panel", "new-dialog", "load-dialog"] },
-  right: { el: "right-panel", home: "context-panel", views: ["context-panel", "debug", "memory-dialog", "models-dialog", "edit-dialog"] },
+  right: { el: "right-panel", home: "context-panel", views: ["context-panel", "debug", "memory-dialog", "models-dialog", "edit-dialog", "remote-panel"] },
 };
 const VIEW_BUTTONS = {
   "reasoning-panel": "btn-reasoning", "new-dialog": "btn-new", "load-dialog": "btn-load",
   "context-panel": "btn-context", "debug": "btn-debug", "memory-dialog": "btn-memory", "models-dialog": "btn-models",
+  "remote-panel": "btn-remote",
 };
 const narrowScreen = window.matchMedia("(max-width: 1100px)");
 state.panelView = { left: PANELS.left.home, right: PANELS.right.home };
@@ -2255,11 +2441,13 @@ function showView(view, { open = true } = {}) {
   if (changed) $(panel.el).scrollTop = 0;
   updatePanelButtons();
   if (view === "reasoning-panel") {
-    if (state.busy) startLivePoll();
+    if (state.busy || state.remoteBusy) startLivePoll();
     else pollLive(); // mostra a última geração desta sessão, se houver
     renderReasoning();
   } else if (view === "context-panel") {
     refreshContext();
+  } else if (view === "remote-panel") {
+    refreshRemote(); // o endereço do PC na rede pode ter mudado
   }
 }
 
@@ -2304,10 +2492,109 @@ function closeStoryForms() {
 function onPanelDialogClosed(view) {
   const form = $(view).querySelector("form");
   if (form) delete form.dataset.dirty;
+  const stale = $(view).querySelector(".form-stale"); // aviso de mudança em outro aparelho
+  if (stale) stale.hidden = true;
   const side = sideOf(view);
   if (state.panelView[side] !== view) return; // outra vista já tomou o lugar
   $(PANELS[side].el).classList.remove("open");
   showView(PANELS[side].home, { open: false });
+}
+
+// ---- modo remoto (painel Remoto, à direita) --------------------------------------
+// No PC: liga o acesso pela rede local e mostra o link e o QR code que o outro
+// aparelho abre. Num aparelho remoto, a página esconde o que só vale no PC (a
+// classe pc-only); o servidor recusa esses pedidos de qualquer jeito.
+
+state.remoteClient = false; // esta página foi aberta por outro aparelho da rede?
+state.remote = null; // última resposta de GET /api/remote (só no PC)
+const REMOTE_TITLE = "Jogar pelo celular ou por outro aparelho da mesma rede Wi-Fi";
+
+async function detectRemoteClient() {
+  try {
+    const info = await api("GET", "/api/remote-client");
+    state.remoteClient = Boolean(info && info.remote);
+  } catch {
+    state.remoteClient = false; // sem resposta, a página segue como no PC
+  }
+  document.body.classList.toggle("remote-client", state.remoteClient);
+}
+
+function remoteError(message) {
+  $("remote-error").textContent = message || "";
+  $("remote-error").hidden = !message;
+}
+
+function renderRemote(st) {
+  state.remote = st;
+  const available = Boolean(st && st.available !== false);
+  const on = Boolean(st && st.enabled && st.running);
+  const button = $("btn-remote");
+  button.classList.toggle("on", on); // o botão do topo avisa que o jogo está aberto para a rede
+  button.title = on ? "Modo remoto ligado: outros aparelhos da rede local podem jogar" : REMOTE_TITLE;
+  const toggle = $("remote-enabled");
+  toggle.checked = Boolean(st && st.enabled);
+  toggle.disabled = !available;
+  const links = on ? st.pair_urls : [];
+  let stateText = "Desligado: só este computador abre o jogo.";
+  if (!st) stateText = "";
+  else if (!available) stateText = "Este modo de abrir o jogo não oferece o acesso pela rede local.";
+  else if (on && links.length) stateText = `Ligado, na porta ${st.port}.`;
+  else if (on) stateText = "Ligado, mas nenhuma rede local foi encontrada. Conecte este PC ao Wi-Fi ou ao cabo de rede e abra este painel de novo.";
+  else if (st.enabled) stateText = "Não foi possível ligar.";
+  $("remote-state").textContent = stateText;
+  $("remote-state").classList.toggle("on", on);
+  $("remote-note").textContent = (st && st.note) || "";
+  $("remote-note").hidden = !(st && st.note);
+  remoteError(st && st.error);
+
+  $("remote-box").hidden = !links.length;
+  $("remote-links").replaceChildren(...links.map((link, index) => {
+    const li = el("li");
+    const code = el("code", "", link);
+    code.id = `remote-link-${index}`;
+    const copy = el("button", "small-btn", "Copiar");
+    copy.type = "button";
+    copy.addEventListener("click", () => copyFrom(code.id, copy));
+    li.append(code, copy);
+    return li;
+  }));
+  // O SVG do QR code é gerado pelo nosso servidor a partir do link acima: é o
+  // único conteúdo desta página que entra como HTML (o resto é textContent).
+  const qr = $("remote-qr");
+  const hasQr = Boolean(links.length && st.qr_svg);
+  if (hasQr) qr.innerHTML = st.qr_svg;
+  else qr.replaceChildren();
+  qr.hidden = !hasQr;
+  $("remote-short").textContent = links.length
+    ? `Depois de conectado, o aparelho pode abrir direto ${st.urls[0]} (a conexão vale por 30 dias).`
+    : "";
+}
+
+async function refreshRemote() {
+  if (state.remoteClient) return; // o painel é só do PC
+  try {
+    renderRemote(await api("GET", "/api/remote"));
+  } catch (err) {
+    renderRemote(null);
+    remoteError(err.message);
+  }
+}
+
+async function changeRemote(body) {
+  $("remote-enabled").disabled = true;
+  $("btn-remote-rotate").disabled = true;
+  try {
+    renderRemote(await api("POST", "/api/remote", body));
+  } catch (err) {
+    await refreshRemote(); // a chave volta para o que o servidor tem de verdade
+    remoteError(err.message);
+  }
+  $("btn-remote-rotate").disabled = false;
+}
+
+async function rotateRemote() {
+  if (!window.confirm("Desconectar todos os aparelhos? O link e o QR code mudam, e cada aparelho precisa abrir o link novo para voltar a jogar.")) return;
+  await changeRemote({ rotate: true });
 }
 
 // ---- painel Raciocínio (à esquerda) -------------------------------------------
@@ -2344,11 +2631,14 @@ async function pollLive() {
       state.live = data;
       renderReasoning();
       renderLiveStory();
+      // A geração do outro aparelho acabou: a gravação vem em seguida, e quem busca
+      // a aventura é a sincronização, quando a trava estiver livre (ver applySync).
+      if (state.remoteBusy && !data.active) syncTick();
     }
   } catch { /* o painel tenta de novo na próxima consulta */ } finally {
     livePollInFlight = false;
   }
-  if (!state.busy && !(state.live && state.live.active)) stopLivePoll();
+  if (!state.busy && !state.remoteBusy && !(state.live && state.live.active)) stopLivePoll();
 }
 
 function liveForStory() {
@@ -2357,7 +2647,7 @@ function liveForStory() {
   if (live.story_id === state.story.id) return live;
   // Aventura nova: o id só chega com a resposta, mas a geração ativa é dela
   // (o servidor faz uma geração por vez).
-  if (state.story.id === null && state.busy && live.active) return live;
+  if (state.story.id === null && (state.busy || state.remoteBusy) && live.active) return live;
   return null;
 }
 
@@ -2375,7 +2665,7 @@ function fillReasoningView() {
   if (liveForStory()) options.push(["live", state.live.active ? "Geração em andamento" : "Última geração (todas as tentativas)"]);
   // Logo depois de enviar, o servidor ainda não mandou nada: a opção "ao vivo"
   // já existe, senão o seletor cairia num turno antigo e ficaria preso nele.
-  else if (state.busy) options.push(["live", "Geração em andamento"]);
+  else if (state.busy || state.remoteBusy) options.push(["live", "Geração em andamento"]);
   const turns = state.story ? state.story.turns : [];
   for (let i = turns.length - 1; i >= 0; i--) {
     if (turns[i].reasoning) options.push([turns[i].id, `Turno ${i} · ${MODE_LABEL[turns[i].mode] || turns[i].mode}`]);
@@ -2400,10 +2690,11 @@ function renderReasoning() {
   if ($("reasoning-panel").hidden) return;
   const story = state.story;
   const settings = story?.settings?.inference || {};
+  const locked = state.busy || state.remoteBusy; // gerando aqui ou em outro aparelho
   $("rs-think").checked = Boolean(settings.think);
-  $("rs-think").disabled = state.busy || !story || Boolean(reasoningSupport());
+  $("rs-think").disabled = locked || !story || Boolean(reasoningSupport());
   $("rs-budget").value = settings.think_budget ?? 1024;
-  $("rs-budget").disabled = state.busy || !story || !settings.think;
+  $("rs-budget").disabled = locked || !story || !settings.think;
   const unsupported = reasoningSupport();
   $("rs-hint").textContent = unsupported || (settings.think
     ? "Cada turno fica mais lento: o modelo pensa antes de narrar. Passando do limite, ele narra sem raciocínio."
@@ -2425,7 +2716,7 @@ function renderReasoning() {
   const status = $("rs-status");
   status.classList.remove("live");
   body.replaceChildren();
-  if (state.reasoningView === "live" && !live && state.busy) {
+  if (state.reasoningView === "live" && !live && locked) {
     status.classList.add("live");
     status.textContent = "Aguardando o modelo…";
   } else if (state.reasoningView === "live" && live) {
@@ -2561,6 +2852,52 @@ function fillSettings() {
   if (tr.backend && [...trBackend.options].some((o) => o.value === tr.backend)) trBackend.value = tr.backend;
   fillPicker("st-tr-model", trBackend.value, tr.model || "");
   updateSettingsLanguage();
+  // Salvar manda só o que o jogador mudar a partir destes valores (ver settingsDiff).
+  delete form.dataset.dirty;
+  try {
+    state.settingsBase = readSettings();
+  } catch {
+    state.settingsBase = null; // valores que o formulário não consegue ler: Salvar manda tudo
+  }
+}
+
+// O que mudou no formulário de Configurações desde que ele foi preenchido. Só isso
+// é enviado: com a aventura aberta em dois aparelhos, salvar num deles não desfaz
+// o que o outro alterou nos demais campos.
+function settingsDiff(base, patch) {
+  if (!base) return patch;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const out = {};
+  for (const key of ["backend", "model"]) {
+    if (patch[key] !== undefined && patch[key] !== base[key]) out[key] = patch[key];
+  }
+  // O modelo pertence ao backend: trocando o backend, o modelo mostrado vai junto.
+  if (out.backend !== undefined && patch.model !== undefined) out.model = patch.model;
+  for (const section of ["inference", "context", "generation", "translation", "prompt"]) {
+    const changed = {};
+    for (const [key, value] of Object.entries(patch[section] || {})) {
+      if (!same(value, (base[section] || {})[key])) changed[key] = value;
+    }
+    if (Object.keys(changed).length) out[section] = changed;
+  }
+  // O idioma da partida é um conjunto (tradução ligada, tradutor, backend e modelo
+  // do tradutor, idioma e formato do prompt): mudou uma parte, vai o conjunto. O
+  // modelo do tradutor que o formulário mostra pode nunca ter sido salvo.
+  const translation = out.translation || {};
+  if ("enabled" in translation || "engine" in translation || (out.prompt && "language" in out.prompt)) {
+    out.translation = { ...patch.translation };
+    out.prompt = { ...(out.prompt || {}), language: patch.prompt.language };
+    if (patch.prompt.mode !== undefined) out.prompt.mode = patch.prompt.mode;
+  }
+  return out;
+}
+
+// O jogador está mexendo no formulário de Configurações (aba aberta, com algo
+// alterado ou em foco)? Então uma mudança vinda de outro aparelho não o refaz.
+function settingsInUse() {
+  const form = $("settings-form");
+  if (!isShowing("debug") || form.closest(".tab-panel").hidden) return false;
+  return Boolean(form.dataset.dirty) || form.contains(document.activeElement);
 }
 
 function readSettings() {
@@ -2624,7 +2961,7 @@ async function refreshStatus() {
     box.className = `status ${ok ? "ok" : "bad"}`;
     $("status-text").textContent = ok ? `${name} · ${st.model}` : (st.reachable ? `${st.model} ausente` : `${name} offline`);
     box.title = ok ? `${name} ${st.backend_version || ""} · modelo ${st.model}` : st.message;
-    if (!st.reachable && st.backend === "ollama") {
+    if (!st.reachable && st.backend === "ollama" && !state.remoteClient) {
       // O jogo pode estar iniciando o Ollama embutido agora mesmo.
       const info = await api("GET", "/api/ollama").catch(() => null);
       if (info && info.mode === "starting") {
@@ -2643,16 +2980,388 @@ async function refreshStatus() {
   }
 }
 
+// ---- vários aparelhos na mesma aventura ---------------------------------------
+// O PC e um celular (modo remoto) podem ter a mesma aventura aberta. Cada página
+// pergunta ao servidor a cada 2 segundos se algo mudou (GET /api/sync: só
+// memória, resposta mínima). Quando outro aparelho joga, esta página trava os
+// controles, mostra a narração dele ao vivo e, no fim, busca a aventura e a
+// redesenha sem atrapalhar quem está lendo ou digitando aqui.
+
+const SYNC_INTERVAL_MS = 2000;
+const SYNC_FAST_MS = 700; // enquanto outro aparelho gera ou um pedido desta página se perdeu
+const SYNC_TIMEOUT_MS = 8000;
+const RECOVERY_IDLE_POLLS = 3; // consultas com o servidor livre antes de dar um pedido por perdido
+const RECOVERY_MAX_FAILURES = 12; // consultas seguidas sem resposta antes de desistir (uns 10 s)
+const STALE_TEXT = "A aventura mudou em outro aparelho.";
+let syncTimer = null;
+let syncInFlight = false; // uma consulta por vez
+state.remoteBusy = false; // outro aparelho está com a trava de geração nesta aventura
+state.busyElsewhere = false; // a trava está com outra aventura (enviar agora daria "ocupado")
+state.syncRev = null; // revisão da cópia da aventura que esta página mostra
+state.syncSeq = null; // última contagem de gravações (de todas as aventuras) vista
+state.syncSeqBase = null; // essa contagem quando a aventura foi aberta aqui
+state.syncOff = false; // jogo aberto com uma versão anterior, sem /api/sync
+state.otherStory = null; // aventura em uso em outro aparelho (aviso com o botão Abrir)
+state.otherDismissed = null; // id da aventura cujo aviso o jogador dispensou
+state.busyTicket = 0; // muda quando a página deixa de esperar a resposta de um pedido
+state.pending = null; // como se recuperar se o pedido em andamento se perder
+state.recovery = null; // recuperação em andamento (ver startRecovery)
+state.refocusInput = false;
+state.waitNotice = false; // o aviso na tela é o de envio recusado porque o jogo estava ocupado
+state.settingsBase = null; // valores com que o formulário de Configurações foi preenchido
+
+// Linha curta acima da caixa de texto: o que está acontecendo fora desta página.
+function renderSyncStatus() {
+  let text = "";
+  if (state.recovery && state.recovery.lost) text = "A conexão com o jogo caiu. Reconectando…";
+  else if (state.remoteBusy) text = state.stopping ? "Parando a geração do outro aparelho…" : "Outro aparelho está gerando…";
+  else if (state.busyElsewhere && !state.busy) {
+    text = "O jogo está gerando outra aventura em outro aparelho.";
+    if (state.story && state.story.id) text += " Dá para enviar quando terminar.";
+  }
+  $("sync-status").textContent = text;
+  $("sync-status").hidden = !text;
+}
+
+// Outro aparelho começou (ou terminou) uma operação nesta aventura. Enquanto dura,
+// os controles ficam como numa jogada daqui: travados, com o Parar no lugar do
+// Enviar, e a narração dele aparece ao vivo na história e no painel Raciocínio.
+function setRemoteBusy(on) {
+  if (state.remoteBusy === on) return;
+  state.remoteBusy = on;
+  if (on) {
+    state.refocusInput = document.activeElement === input; // a caixa trava no meio da digitação
+    state.reasoningView = "live";
+    // um parágrafo traduzido pelo balão volta ao original enquanto recebe a prévia
+    if (state.story && storyEl.querySelector("p.translated")) renderStory();
+  }
+  setBusy(state.busy);
+  if (!on) restoreInput();
+}
+
+// Devolve o cursor à caixa de texto que a jogada do outro aparelho travou.
+function restoreInput() {
+  if (state.refocusInput && !input.disabled) input.focus();
+  state.refocusInput = false;
+}
+
+function scheduleSync() {
+  clearTimeout(syncTimer);
+  syncTimer = null;
+  if (state.syncOff || document.hidden) return; // escondida, a página não consulta (volta em onPageBack)
+  syncTimer = setTimeout(syncTick, state.remoteBusy || state.recovery ? SYNC_FAST_MS : SYNC_INTERVAL_MS);
+}
+
+// Uma consulta agora e a próxima marcada. Pode ser chamada a qualquer hora: nunca
+// há duas consultas ao mesmo tempo nem dois temporizadores.
+async function syncTick() {
+  await syncNow();
+  scheduleSync();
+}
+
+// A consulta tem prazo: uma que fique sem resposta (o PC dormiu, o Wi-Fi mudou)
+// não pode segurar as seguintes para sempre.
+function syncRequest(url) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new ApiError("sem resposta", 0, null)), SYNC_TIMEOUT_MS);
+  });
+  return Promise.race([api("GET", url), timeout]).finally(() => clearTimeout(timer));
+}
+
+async function syncNow() {
+  if (syncInFlight || state.syncOff) return;
+  const recovery = state.recovery;
+  // Esperando a própria jogada, a resposta dela traz tudo: só a recuperação consulta.
+  if (state.busy && !recovery) return;
+  const id = (state.story && state.story.id) || null;
+  const query = [];
+  if (id) query.push(`story=${id}`);
+  // rev e seq vão sempre juntos: assim "nada mudou" vale para esta aventura e para
+  // as outras. Na primeira consulta (sem seq) a resposta vem completa.
+  if (state.syncSeq != null) {
+    if (id && state.syncRev != null) query.push(`rev=${state.syncRev}`);
+    query.push(`seq=${state.syncSeq}`);
+  }
+  syncInFlight = true;
+  try {
+    let data;
+    try {
+      data = await syncRequest(`/api/sync${query.length ? `?${query.join("&")}` : ""}`);
+    } catch (err) {
+      if (err.status === 404) state.syncOff = true; // servidor de uma versão anterior: segue sem sincronizar
+      if (recovery && state.recovery === recovery) {
+        if (state.syncOff) endRecovery(recovery, false);
+        else recoveryFailed(recovery);
+      }
+      return;
+    }
+    if (recovery) {
+      if (state.recovery === recovery) await stepRecovery(recovery, data);
+      return;
+    }
+    if (state.busy || ((state.story && state.story.id) || null) !== id) return; // mudou enquanto a consulta ia
+    await applySync(data, id);
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+async function applySync(data, id) {
+  if (data.seq != null) state.syncSeq = data.seq;
+  // Primeira consulta desde que a aventura abriu aqui: o que for gravado depois é novidade.
+  if (state.syncSeqBase == null) state.syncSeqBase = state.syncSeq;
+  // O envio recusado por "jogo ocupado" pode ser repetido: a trava soltou.
+  if (state.waitNotice && !data.busy) showNotice("A outra geração terminou. Já dá para enviar de novo.");
+  if (data.unchanged) {
+    // Nada em andamento e nada gravado. Se outro aparelho gerava, terminou sem
+    // gravar (geração rejeitada, ou interrompida enquanto o modelo pensava).
+    state.busyElsewhere = false;
+    if (state.remoteBusy) setRemoteBusy(false);
+    else renderSyncStatus();
+    return;
+  }
+  state.busyElsewhere = Boolean(data.busy && data.busy_story_id && data.busy_story_id !== id);
+  checkOtherStory(data, id);
+  if (data.busy && id && data.busy_story_id === id) {
+    // A gravação vem depois da geração: a aventura só é buscada com a trava livre.
+    if (state.remoteBusy) renderSyncStatus();
+    else setRemoteBusy(true);
+    return;
+  }
+  if (id && data.rev !== state.syncRev) {
+    let fresh;
+    try {
+      fresh = await api("GET", `/api/stories/${id}`);
+    } catch (err) {
+      if (err.status === 404) await storyGone(id);
+      return; // sem resposta: a próxima consulta tenta de novo
+    }
+    if (state.busy || !state.story || state.story.id !== id) return; // o jogador agiu ou trocou de aventura no meio
+    state.remoteBusy = false; // antes de redesenhar: a prévia ao vivo dá lugar ao texto final
+    applyRemoteStory(fresh);
+    restoreInput();
+    return;
+  }
+  if (state.remoteBusy) setRemoteBusy(false);
+  else renderSyncStatus();
+}
+
+// Aplica a aventura que outro aparelho mudou sem atrapalhar quem está nesta
+// página: não apaga o relatório da última geração feita aqui, não refaz o
+// formulário de Configurações em uso, não fecha Memória nem Editar (só avisa) e
+// só rola a tela se o leitor já estava no fim.
+function applyRemoteStory(data) {
+  const main = $("main");
+  const follow = nearBottom();
+  const top = main.scrollTop;
+  state.story = data.story;
+  state.display = data.display || null;
+  state.syncRev = data.rev ?? null;
+  if (state.story.settings) $("raw-baseline").checked = Boolean(state.story.settings.generation.raw_baseline);
+  renderStory();
+  if (!state.lastReport) renderDebug(null); // sem geração feita aqui, a Depuração mostra o último turno salvo
+  if (!settingsInUse()) fillSettings();
+  if (!quickbarInUse()) fillQuickbar();
+  refreshContext();
+  setBusy(state.busy);
+  if (follow) scrollToEnd();
+  else main.scrollTop = top;
+  const open = ["memory-dialog", "edit-dialog"].filter((view) => $(view).open);
+  for (const view of open) formStale(view, `${STALE_TEXT} Este formulário continua com o que você digitou.`);
+  if (open.length) showNotice(`${STALE_TEXT} O formulário aberto continua com o que você digitou.`, "warn");
+}
+
+// Um seletor aberto embaixo do dedo não é refeito; ao sair dele, bind() o atualiza.
+function quickbarInUse() {
+  const active = document.activeElement;
+  return Boolean(active) && ["quick-model", "quick-translation"].includes(active.id);
+}
+
+// Gravação pedida por esta página em segundo plano (tradução). Se foi a única
+// desde a revisão que a página tinha, ela já está em dia: não busca a aventura de
+// novo. Numa aventura que já não é a aberta, não conta como "outro aparelho".
+function noteOwnSave(storyId, rev) {
+  if (rev == null) return;
+  if (!state.story || state.story.id !== storyId) state.syncSeqBase = null;
+  else if (state.syncRev != null && rev === state.syncRev + 1) state.syncRev = rev;
+}
+
+// Outra aventura foi gravada por outro aparelho depois que esta foi aberta aqui:
+// avisa e oferece abri-la. A página nunca troca de aventura sozinha.
+function checkOtherStory(data, id) {
+  const latest = data.latest;
+  if (!latest || latest.id === id) {
+    showOtherStory(null); // a aventura em uso voltou a ser esta (ou a outra foi apagada)
+    return;
+  }
+  // Só é novidade se foi gravada depois que a aventura abriu aqui (apagar outra
+  // aventura também muda a contagem geral, e não é ninguém jogando).
+  const savedLater = data.latest_seq != null && state.syncSeqBase != null && data.latest_seq > state.syncSeqBase;
+  if (!savedLater || latest.id === state.otherDismissed) return;
+  showOtherStory(latest);
+}
+
+function showOtherStory(other) {
+  state.otherStory = other;
+  $("other-story").hidden = !other;
+  if (other) $("other-story-text").textContent = `Outra aventura está em uso em outro aparelho: ${other.title}`;
+}
+
+// A aventura aberta foi apagada em outro aparelho.
+async function storyGone(id) {
+  if (state.busy || !state.story || state.story.id !== id) return;
+  try {
+    await leaveDeletedStory();
+    showNotice("Esta aventura foi apagada em outro aparelho.", "warn");
+  } catch (err) {
+    renderStory(); // a tela acompanha o estado: sem aventura aberta
+    fillQuickbar();
+    setBusy(false);
+    showNotice(err.message, "error");
+  }
+}
+
+// ---- pedido perdido no caminho ----------------------------------------------------
+// No celular, a página vai para o segundo plano (ou o Wi-Fi cai) no meio de uma
+// jogada: o pedido morre, mas o servidor termina o turno do mesmo jeito. Em vez de
+// mostrar um erro e ficar com a tela velha, a página espera o servidor ficar livre
+// e busca o resultado. state.busy nunca fica preso: sem resposta do servidor por
+// várias consultas seguidas, a página desiste e avisa.
+
+// lost: o pedido falhou (sem resposta). Sem lost, a página só voltou do segundo
+// plano com um pedido em andamento, que pode estar vivo: a resposta dele ainda vale
+// até o servidor aparecer livre por algumas consultas seguidas.
+function startRecovery(lost) {
+  let recovery = state.recovery;
+  if (!recovery) {
+    if (!state.pending) return;
+    recovery = { lost: false, failures: 0, idle: 0, ...state.pending };
+    state.recovery = recovery;
+  }
+  if (lost && !recovery.lost) {
+    recovery.lost = true;
+    state.busyTicket += 1; // a resposta do pedido antigo, se ainda chegar, não vale mais
+  }
+  renderSyncStatus();
+  syncTick();
+}
+
+function recoveryFailed(recovery) {
+  recovery.failures += 1;
+  if (recovery.failures >= RECOVERY_MAX_FAILURES) endRecovery(recovery, false);
+}
+
+async function stepRecovery(recovery, data) {
+  recovery.failures = 0;
+  if (data.busy) {
+    recovery.idle = 0; // o servidor ainda trabalha (na jogada desta página ou na de outro aparelho)
+    return;
+  }
+  recovery.idle += 1;
+  if (!recovery.lost) {
+    if (recovery.idle < RECOVERY_IDLE_POLLS) return; // a resposta ainda pode estar chegando
+    recovery.lost = true;
+    state.busyTicket += 1;
+    renderSyncStatus();
+  }
+  try {
+    await recovery.finish(data);
+  } catch {
+    recoveryFailed(recovery); // a busca falhou: tenta de novo na próxima consulta
+    return;
+  }
+  if (state.recovery === recovery) endRecovery(recovery, true);
+}
+
+function endRecovery(recovery, ok) {
+  state.busyTicket += 1;
+  state.recovery = null;
+  state.pending = null;
+  if (!ok) {
+    if (recovery.giveUp) recovery.giveUp();
+    showNotice("O servidor do jogo não respondeu. Ele ainda está rodando?", "error");
+    refreshStatus();
+  }
+  setBusy(false);
+}
+
+// Depois de um pedido perdido: busca a aventura e conta ao jogador o que ficou valendo.
+async function recoverStory(before, clearInput) {
+  if (!before.id) return;
+  let data;
+  try {
+    data = await api("GET", `/api/stories/${before.id}`);
+  } catch (err) {
+    if (err.status !== 404) throw err;
+    await leaveDeletedStory(); // apagada em outro aparelho enquanto o pedido se perdia
+    showNotice("Esta aventura foi apagada em outro aparelho.", "warn");
+    return;
+  }
+  if (!state.story || state.story.id !== before.id) return;
+  state.busy = false;
+  applyPayload(data);
+  const turns = data.story.turns;
+  const last = turns[turns.length - 1];
+  const played = turns.length !== before.expect_turns || (last ? last.id : null) !== before.expect_last;
+  // A caixa só é limpa se o turno novo é mesmo a ação digitada aqui (outro
+  // aparelho pode ter jogado enquanto o pedido desta página nem chegou).
+  const mine = clearInput && played && Boolean(last) && (last.action_raw || "").trim() === input.value.trim();
+  if (mine) {
+    input.value = "";
+    autosize();
+  }
+  if (mine) showNotice("A conexão com o jogo caiu no meio da jogada, mas ela foi concluída. A tela foi atualizada.", "warn");
+  else if (played || data.rev !== before.rev) {
+    showNotice("A conexão com o jogo caiu no meio do pedido. A tela foi atualizada com o que está salvo; confira antes de continuar.", "warn");
+  } else showNotice("A conexão com o jogo caiu e nada foi alterado na aventura. Tente de novo.", "warn");
+}
+
+// A resposta de "Começar" se perdeu: se a aventura chegou a ser criada, abre-a.
+async function recoverNewStory(sync, { seqBefore, previousId, title, restore }) {
+  const latest = sync.latest;
+  const candidate = latest && latest.id !== previousId && (seqBefore == null || sync.latest_seq > seqBefore) ? latest : null;
+  let data = null;
+  if (candidate) {
+    try {
+      data = await api("GET", `/api/stories/${candidate.id}`);
+    } catch (err) {
+      if (err.status !== 404) throw err; // 404: não era ela (já foi apagada)
+    }
+  }
+  // Só vale a aventura recém-criada com o título pedido (outro aparelho pode ter gravado outra).
+  const wanted = (title || "").trim() || "Aventura sem título";
+  if (!data || data.story.title !== wanted || data.story.turns.length > 1) {
+    restore();
+    showNotice("A conexão com o jogo caiu enquanto a aventura era criada. Confira em Carregar se ela foi salva.", "warn");
+    return;
+  }
+  state.busy = false;
+  state.lastTurnIds = new Set();
+  applyPayload(data);
+  showNotice("A conexão com o jogo caiu, mas a aventura foi criada. A tela foi atualizada.", "warn");
+  refreshStatus();
+}
+
+// A página voltou a aparecer, ganhou o foco ou a rede voltou: confere tudo já.
+function onPageBack() {
+  if (document.hidden || state.syncOff) return;
+  // Com um pedido desta página em andamento, ele pode ter morrido enquanto ela
+  // estava em segundo plano: confere com o servidor em vez de esperar para sempre.
+  if (state.busy && state.pending && !state.recovery) startRecovery(false);
+  else syncTick();
+}
+
 // ---- início -----------------------------------------------------------------
 
 function bind() {
   $("action-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    if (state.busy) return; // durante a geração o botão é Parar (tratado no clique)
+    if (state.busy || state.remoteBusy) return; // durante a geração o botão é Parar (tratado no clique)
     generate("act");
   });
   $("btn-send").addEventListener("click", (e) => {
-    if (!state.busy) return; // Enviar: segue para o submit do formulário
+    if (!state.busy && !state.remoteBusy) return; // Enviar: segue para o submit do formulário
     e.preventDefault();
     if (e.detail > 1) return; // o 2º clique de um duplo clique em Enviar não para a jogada
     stopGeneration();
@@ -2783,6 +3492,9 @@ function bind() {
   document.querySelectorAll("dialog [data-close]").forEach((b) =>
     b.addEventListener("click", () => closeView(b.closest("dialog").id)));
 
+  $("btn-remote").addEventListener("click", () => toggleView("remote-panel"));
+  $("remote-enabled").addEventListener("change", (e) => changeRemote({ enabled: e.target.checked }));
+  $("btn-remote-rotate").addEventListener("click", rotateRemote);
   $("btn-debug").addEventListener("click", () => toggleView("debug"));
   $("btn-context").addEventListener("click", () => toggleView("context-panel"));
   $("btn-reasoning").addEventListener("click", () => toggleView("reasoning-panel"));
@@ -2837,9 +3549,18 @@ function bind() {
       showNotice(err.message, "error");
       return;
     }
-    const turningOn = patch.translation.enabled && !translationOn();
-    saveSettings(patch, turningOn ? "Tradução ligada. A história foi traduzida." : "Configurações salvas.");
+    const changes = settingsDiff(state.settingsBase, patch);
+    if (!Object.keys(changes).length) {
+      showNotice("Nenhuma configuração foi alterada.");
+      return;
+    }
+    const turningOn = Boolean(changes.translation && changes.translation.enabled) && !translationOn();
+    saveSettings(changes, turningOn ? "Tradução ligada. A história foi traduzida." : "Configurações salvas.");
   });
+  // Formulário alterado: uma mudança vinda de outro aparelho não o refaz (ver settingsInUse).
+  for (const type of ["input", "change"]) {
+    $("settings-form").addEventListener(type, () => { $("settings-form").dataset.dirty = "1"; });
+  }
   $("btn-apply-preset").addEventListener("click", () => {
     const select = $("preset-apply-select");
     const label = select.options[select.selectedIndex] ? select.options[select.selectedIndex].text : select.value;
@@ -2854,6 +3575,31 @@ function bind() {
   });
   $("quick-model").addEventListener("change", onQuickModelChange);
   $("quick-translation").addEventListener("change", onQuickTranslationChange);
+  // Um seletor aberto não é refeito quando outro aparelho muda a aventura
+  // (quickbarInUse); ao sair dele, a lista volta a mostrar o que está salvo.
+  for (const id of ["quick-model", "quick-translation"]) $(id).addEventListener("blur", fillQuickbar);
+
+  // Outros aparelhos na mesma aventura: consulta ao voltar a aparecer, ao ganhar
+  // o foco e quando a rede volta; escondida, a página para de consultar.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      onPageBack();
+      return;
+    }
+    scheduleSync(); // escondida: desmarca a próxima consulta
+    // Sem as consultas, a página não saberia quando o outro aparelho terminou e
+    // ficaria perguntando pela narração dele sem parar. Ao voltar, confere de novo.
+    if (state.remoteBusy) setRemoteBusy(false);
+  });
+  window.addEventListener("focus", onPageBack);
+  window.addEventListener("online", onPageBack);
+  $("btn-other-open").addEventListener("click", () => {
+    if (state.otherStory) loadStory(state.otherStory.id);
+  });
+  $("btn-other-dismiss").addEventListener("click", () => {
+    state.otherDismissed = state.otherStory && state.otherStory.id;
+    showOtherStory(null);
+  });
   $("show-original").checked = localStorage.getItem(ORIGINAL_KEY) === "1";
   $("show-original").addEventListener("change", (e) => {
     localStorage.setItem(ORIGINAL_KEY, e.target.checked ? "1" : "0");
@@ -2876,6 +3622,9 @@ async function loadInitialStory() {
 async function init() {
   bind();
   setBusy(false);
+  // Antes do resto: num aparelho remoto, o que é só do PC nem chega a aparecer.
+  await detectRemoteClient();
+  refreshRemote(); // no PC, acende o botão Remoto se o modo ficou ligado
   api("GET", "/api/translators").then((st) => { state.translators = st; fillQuickbar(); }).catch(() => {});
   await loadMeta();
   try {
@@ -2895,6 +3644,7 @@ async function init() {
   }
   setBusy(false);
   input.focus();
+  syncTick(); // daqui em diante a página acompanha os outros aparelhos
 }
 
 init();

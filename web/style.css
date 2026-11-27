@@ -533,6 +533,51 @@ dialog label.radio { flex-direction: row; align-items: center; gap: 0.5rem; marg
 .rs-empty { color: var(--muted); }
 .reasoning-panel { user-select: text; -webkit-user-select: text; }
 
+/* ---- modo remoto (painel à direita) ---- */
+
+/* O botão do topo fica marcado enquanto o jogo está aberto para a rede local. */
+#btn-remote.on { color: var(--accent); border-color: var(--accent-dim); }
+#btn-remote.on::before { content: "● "; color: var(--ok); }
+label.remote-switch { font-size: 0.85rem; color: var(--text-strong); margin: 0.2rem 0 0.5rem; cursor: pointer; }
+.remote-state { margin: 0 0 0.6rem; color: var(--muted); }
+.remote-state.on { color: var(--ok); }
+.remote-links { list-style: none; margin: 0.4rem 0 0.8rem; padding: 0; }
+.remote-links li { display: flex; align-items: flex-start; gap: 0.5rem; margin-bottom: 0.4rem; }
+.remote-links code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.35rem 0.5rem;
+  color: var(--text-strong);
+  font-family: var(--mono);
+  user-select: all;
+  -webkit-user-select: all;
+}
+.remote-links button { flex-shrink: 0; margin-top: 0.2rem; }
+/* Fundo claro e margem: é assim que as câmeras leem o QR code, mesmo na página escura. */
+.remote-qr { width: min(15rem, 100%); margin: 0.8rem auto; padding: 0.3rem; background: #fff; border-radius: 4px; line-height: 0; }
+.remote-qr svg { display: block; width: 100%; height: auto; shape-rendering: crispEdges; }
+.remote-actions { margin: 0.8rem 0 0; }
+.remote-help { margin: 0; padding-left: 1.1rem; color: var(--muted); line-height: 1.5; }
+.remote-help li { margin-bottom: 0.4rem; }
+.remote-help strong { color: var(--text); font-weight: normal; }
+/* Num aparelho remoto, some o que o servidor só aceita no PC. */
+.remote-client .pc-only { display: none !important; }
+
+/* ---- vários aparelhos na mesma aventura ---- */
+
+/* O que acontece fora desta página (outro aparelho gerando, conexão caída). */
+.sync-status { font-family: var(--mono); font-size: 0.78rem; color: var(--accent); margin-bottom: 0.45rem; }
+.sync-status::before { content: "● "; animation: blink 1s steps(1) infinite; }
+/* Aviso com botões: outra aventura em uso em outro aparelho. */
+.notice.other-story { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.other-story span { flex: 1; min-width: 12rem; overflow-wrap: anywhere; }
+/* Dentro de Memória e Editar: a aventura mudou com o formulário aberto. */
+.form-stale { font-family: var(--mono); font-size: 0.8rem; color: var(--warn); }
+
 /* ---- telas estreitas ---- */
 
 @media (max-width: 900px) {

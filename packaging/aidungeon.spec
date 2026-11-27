@@ -27,6 +27,7 @@ a = Analysis(
         "webview.platforms.winforms",
         "ctranslate2",
         "sentencepiece",
+        "segno",  # QR code do modo remoto (importado só na hora de gerar)
     ],
     excludes=["pytest", "tkinter", "PIL", "PyInstaller", "_pytest"],
     noarchive=False,

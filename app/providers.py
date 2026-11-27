@@ -12,6 +12,7 @@ import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import secret_store
 
@@ -46,6 +47,18 @@ PROVIDERS: dict[str, ProviderInfo] = {
 }
 
 
+def _server_of(url: str) -> tuple[str, str, int | None]:
+    """(esquema, host, porta) de um endereço: o servidor que recebe a chave. O
+    caminho (/v1, por exemplo) pode mudar sem a chave trocar de mãos."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return ("", url.strip().lower(), None)  # endereço estranho: só é igual a ele mesmo
+    scheme = parts.scheme.lower()
+    return scheme, (parts.hostname or "").lower(), port or {"http": 80, "https": 443}.get(scheme)
+
+
 class ProviderStore:
     def __init__(self, path: Path, defaults: dict[str, str] | None = None):
         self.path = Path(path)
@@ -65,9 +78,11 @@ class ProviderStore:
         tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
         os.replace(tmp, self.path)
 
+    def _default_url(self, provider: str) -> str:
+        return (self.defaults.get(provider) or PROVIDERS[provider].default_url).rstrip("/")
+
     def base_url(self, provider: str) -> str:
-        info = PROVIDERS[provider]
-        return (self._data.get(provider, {}).get("base_url") or self.defaults.get(provider) or info.default_url).rstrip("/")
+        return (self._data.get(provider, {}).get("base_url") or self._default_url(provider)).rstrip("/")
 
     def api_key(self, provider: str) -> tuple[str, str]:
         """Devolve (chave, origem): origem é "salva", "ambiente" ou ""."""
@@ -83,18 +98,33 @@ class ProviderStore:
         return "", ""
 
     def update(self, provider: str, base_url: str | None = None, api_key: str | None = None) -> None:
-        """base_url "" volta ao padrão; api_key "" apaga a chave salva; None não mexe."""
+        """base_url "" volta ao padrão; api_key "" apaga a chave salva; None não mexe.
+
+        Uma chave só vale para o servidor para o qual foi dada. Trocar o endereço
+        para outro servidor sem mandar a chave no mesmo pedido apaga a chave salva:
+        senão bastaria apontar o provedor para outro lugar e pedir um teste para a
+        chave ir embora no cabeçalho. Se a chave vem de uma variável de ambiente
+        (que não dá para apagar daqui), a troca é recusada."""
         if provider not in PROVIDERS:
             raise ValueError(f"Provedor desconhecido: {provider}")
         with self._lock:
             entry = self._data.setdefault(provider, {})
+            new_key = api_key.strip() if api_key is not None else None
             if base_url is not None:
                 url = base_url.strip().rstrip("/")
                 if url and not url.startswith(("http://", "https://")):
                     raise ValueError("O endereço precisa começar com http:// ou https://")
+                if not new_key and _server_of(url or self._default_url(provider)) != _server_of(self.base_url(provider)):
+                    env = PROVIDERS[provider].env_key
+                    if env and os.environ.get(env):
+                        raise ValueError(
+                            f"A chave deste provedor vem da variável de ambiente {env}. Para trocar o endereço, "
+                            "envie a chave de API junto, no mesmo pedido: ela não é repassada a outro servidor."
+                        )
+                    new_key = ""  # a chave salva era do servidor antigo
                 entry["base_url"] = url
-            if api_key is not None:
-                entry["api_key"] = secret_store.encrypt(api_key.strip())
+            if new_key is not None:
+                entry["api_key"] = secret_store.encrypt(new_key)
             self._write()
 
     def public(self) -> list[dict]:

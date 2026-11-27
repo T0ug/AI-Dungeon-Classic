@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -15,10 +16,30 @@ from .story import Story
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 TRASH_DIR = ".apagadas"
+# Esperas entre as tentativas quando o arquivo está ocupado (ver _when_free).
+BUSY_DELAYS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.5)
 
 
 class StoryNotFound(LookupError):
     pass
+
+
+def _when_free(operation):
+    """Roda uma operação de arquivo, insistindo enquanto o Windows a recusar.
+
+    No Windows, trocar (os.replace) ou abrir um arquivo que alguém está lendo
+    ou trocando naquele instante dá PermissionError. Dentro do jogo as leituras
+    e as trocas já não se cruzam (StorageManager._io), mas outro programa
+    (antivírus, backup, uma segunda cópia do jogo) pode estar com o arquivo
+    aberto. A recusa dura milissegundos, então basta tentar de novo: um turno
+    recém-gerado nunca se perde porque alguém estava lendo.
+    """
+    for delay in BUSY_DELAYS:
+        try:
+            return operation()
+        except PermissionError:
+            time.sleep(delay)
+    return operation()  # última tentativa: se ainda falhar, o erro sobe
 
 
 def send_to_recycle_bin(path: Path) -> bool:
@@ -59,11 +80,29 @@ class StorageManager:
         self.root.mkdir(parents=True, exist_ok=True)
         # recycle=False (testes) move para saves/.apagadas em vez de usar a Lixeira
         self.recycle = recycle
+        # Com dois aparelhos na mesma aventura, um lê o save (fora da trava de
+        # geração) enquanto o outro grava o turno recém-gerado. No Windows, trocar
+        # um arquivo que outra thread tem aberto falha; por isso ler e trocar nunca
+        # acontecem ao mesmo tempo neste processo. A trava cobre só o acesso ao
+        # disco, que dura milissegundos (o JSON é interpretado fora dela).
+        self._io = threading.Lock()
 
     def _path(self, story_id: str) -> Path:
         if not _ID_RE.match(story_id or ""):
             raise StoryNotFound(f"ID de aventura inválido: {story_id!r}")
         return self.root / f"{story_id}.json"
+
+    def _read_text(self, path: Path) -> str:
+        with self._io:
+            return path.read_text(encoding="utf-8")
+
+    def _read_json(self, path: Path) -> Any:
+        """Lê o arquivo inteiro e só depois interpreta: ele fica aberto o mínimo possível."""
+        return json.loads(_when_free(lambda: self._read_text(path)))
+
+    def _replace(self, source: Path | str, target: Path) -> None:
+        with self._io:
+            os.replace(source, target)
 
     def save(self, story: Story) -> Path:
         """Grava num arquivo temporário e troca no fim, para nunca deixar um save pela metade."""
@@ -73,7 +112,7 @@ class StorageManager:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(data)
-            os.replace(tmp, path)
+            _when_free(lambda: self._replace(tmp, path))
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
@@ -90,8 +129,10 @@ class StorageManager:
         path = self._path(story_id)
         if not path.exists():
             raise StoryNotFound(f"Aventura não encontrada: {story_id}")
-        with path.open(encoding="utf-8") as fh:
-            return Story.from_dict(json.load(fh))
+        try:
+            return Story.from_dict(self._read_json(path))
+        except FileNotFoundError:  # apagada (por outro aparelho) entre a conferência e a leitura
+            raise StoryNotFound(f"Aventura não encontrada: {story_id}") from None
 
     def delete(self, story_id: str) -> str:
         """Tira a aventura da lista sem apagá-la de vez.
@@ -102,20 +143,27 @@ class StorageManager:
         path = self._path(story_id)
         if not path.exists():
             raise StoryNotFound(f"Aventura não encontrada: {story_id}")
-        if self.recycle and send_to_recycle_bin(path):
-            return "Lixeira do Windows"
+        if self.recycle:
+            with self._io:  # ninguém deste processo lê o arquivo enquanto ele vai para a Lixeira
+                recycled = send_to_recycle_bin(path)
+            if recycled:
+                return "Lixeira do Windows"
         trash = self.root / TRASH_DIR
         trash.mkdir(exist_ok=True)
-        os.replace(path, trash / f"{story_id}-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        target = trash / f"{story_id}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        _when_free(lambda: self._replace(path, target))
         return str(trash)
 
     def list(self) -> list[dict[str, Any]]:
         items = []
         for path in self.root.glob("*.json"):
             try:
-                with path.open(encoding="utf-8") as fh:
-                    data = json.load(fh)
+                # Um save ocupado por um instante não some da lista (nem faz a "mais
+                # recente" virar outra): a leitura insiste antes de desistir.
+                data = self._read_json(path)
             except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
                 continue
             items.append(
                 {

@@ -22,6 +22,23 @@ def isolated_data_dir(tmp_path_factory, monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def never_listen_on_the_network(monkeypatch):
+    """Nenhum teste abre porta para a rede: o Firewall do Windows perguntaria ao
+    usuário. O modo remoto de verdade só é testado em 127.0.0.1."""
+    from app import remote
+
+    real_bind = remote.bind_listener
+
+    def loopback_only(host, ports):
+        assert host == "127.0.0.1", f"teste tentou abrir porta em {host!r}; use 127.0.0.1 ou o NullListener"
+        return real_bind(host, ports)
+
+    monkeypatch.setattr(remote, "bind_listener", loopback_only)
+    for var in ("AIDC_REMOTE_HOST", "AIDC_REMOTE_PORT"):
+        monkeypatch.delenv(var, raising=False)
+
+
 class FakeBackend:
     """Devolve as respostas na ordem dada e guarda as chamadas recebidas."""
 

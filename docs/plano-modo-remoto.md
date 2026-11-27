@@ -1,0 +1,366 @@
+# Plano: modo remoto pela rede local (versão 0.7.0)
+
+Este arquivo guarda o plano inteiro do modo remoto e o ponto em que o trabalho parou,
+para continuar em qualquer máquina, com ou sem o Claude. Atualize a seção
+"Estado atual" sempre que uma etapa terminar.
+
+## O que é o modo remoto
+
+Com o harness rodando no PC, o jogador liga **Modo remoto** e qualquer aparelho na
+mesma rede (celular em modo retrato, tablet, outro PC) abre um link ou lê um QR
+code e continua a mesma aventura no navegador. Não precisa de internet nem de app
+de celular: o próprio harness serve a página para a rede local.
+
+A decisão (tomada em 27/11/2026) foi **não** fazer um app de celular do zero: a
+página web já é a interface, então bastam quatro partes:
+
+1. **Rede:** um segundo servidor, opcional, escutando na rede local (porta fixa).
+2. **Segurança:** pareamento por token no link/QR, rotas de administração só no PC.
+3. **Sincronização:** vários aparelhos na mesma aventura sem perder nada.
+4. **Layout de celular:** a página usável em 360–430 px de largura, com toque e teclado virtual.
+
+## Estado atual (27/11/2026)
+
+| Etapa | Situação |
+|---|---|
+| 1. Rede, pareamento e segurança | **Concluída e testada** |
+| 2. Sincronização entre aparelhos | **Implementada, falta conferir** (o agente parou antes do relatório final, ver abaixo) |
+| 3. Layout de celular | **A fazer** |
+| 4. Revisão adversarial e correções | A fazer |
+| 5. Verificação no navegador e num celular de verdade | A fazer |
+| 6. README, versão 0.7.0 e instalador | A fazer |
+
+Suíte de testes no fim da etapa 2: **448 passed** (`node --check web/app.js` sem erro).
+A versão em `app/__init__.py` ainda é `0.6.3`; o README ainda não fala do modo remoto.
+
+O trabalho está no branch **`modo-remoto`**. O `main` continua igual à release 0.6.3.
+
+## Como continuar em outra máquina
+
+Precisa de Windows, Python 3.10+, Node.js (alguns testes rodam funções do `app.js`
+no Node; sem ele esses testes são pulados) e, para jogar, o Ollama.
+
+```powershell
+git clone https://github.com/T0ug/AI-Dungeon-Classic.git
+cd AI-Dungeon-Classic
+git checkout modo-remoto
+.\setup.bat
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+```
+
+Para continuar com o Claude Code, abra a pasta do projeto e peça, por exemplo:
+
+> Leia `docs/plano-modo-remoto.md` e continue o plano a partir da etapa 2
+> (conferir o que falta), depois a etapa 3. Siga as regras da seção "Regras do
+> projeto" e rode a suíte de testes no fim de cada etapa.
+
+Ao terminar cada etapa, atualize a tabela "Estado atual" e faça commit no branch.
+
+## Regras do projeto
+
+Valem para qualquer etapa:
+
+- Todo texto da interface e todo comentário de código em **português do Brasil**, no
+  estilo do que já existe (comentários explicam o *porquê*). Sem emojis.
+- JavaScript puro, sem framework, sem build e sem CDN: tudo funciona offline.
+  Python: só biblioteca padrão e o que está em `requirements.txt` (fastapi, uvicorn,
+  httpx, segno para o QR code etc.).
+- Os testes existentes continuam passando e cada etapa traz testes novos. Antes de
+  encerrar: `.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` e
+  `node --check web\app.js`.
+- Vários testes (`tests/test_direct_portuguese_ui.py`, `tests/test_reasoning_panel.py`,
+  `tests/test_multi_device.py` e outros) **extraem funções do `web/app.js` pelo nome**
+  e rodam no Node com stubs. Mudou uma dessas funções: mantenha-a autossuficiente ou
+  atualize o stub do teste.
+- **Nunca** abrir um socket em `0.0.0.0` ou num IP da rede durante o desenvolvimento
+  ou nos testes: o Windows mostra o aviso do Firewall na tela. Nos testes, usar
+  `TestClient(app, base_url="http://192.168.0.10:8765")` com o controlador em
+  `NullListener` (ver etapa 1) ou abrir só em `127.0.0.1`
+  (`AIDC_REMOTE_HOST=127.0.0.1`). A fixture `never_listen_on_the_network` em
+  `tests/conftest.py` impede isso na suíte.
+- Não usar o Ollama de verdade para gerar texto em testes longos: o dono do projeto
+  costuma estar jogando na mesma máquina e o Ollama é compartilhado. Os testes usam
+  `FakeBackend`, `FakeChatBackend` e `WordTokenizer` (`tests/conftest.py`).
+- No PowerShell, aspas tipográficas (‘ ’ “ ”) também delimitam strings: para editar
+  JS ou textos com elas, use um editor ou a ferramenta de edição, não scripts de
+  substituição em PowerShell. Arquivos em UTF-8 sem BOM, com LF.
+- Testes que travam de propósito: `test_every_route_of_the_app_is_either_allowed_or_pc_only`
+  (`tests/test_remote_mode.py`) falha se uma rota nova não estiver classificada na
+  allowlist remota (`_REMOTE_ROUTES` em `app/remote.py`) ou em `LOCAL_ONLY` do teste;
+  `test_page_has_the_remote_view_wired_into_the_right_panel` exige **um único**
+  `.innerHTML` no `app.js` (o do QR code).
+
+## Etapa 1: rede, pareamento e segurança (concluída)
+
+### O que foi feito
+
+- **`app/remote.py`** (novo): `RemoteController` sobe um **segundo** `uvicorn.Server`
+  para o mesmo app FastAPI numa thread, em `0.0.0.0` (ou `AIDC_REMOTE_HOST`), na porta
+  8765 (ou `AIDC_REMOTE_PORT`, ou a salva em `remote.json`; ocupada, cai numa livre e
+  avisa em `note`). O servidor local em 127.0.0.1 e a janela do desktop não mudam.
+  Liga e desliga sem reiniciar o app.
+- Token de pareamento `secrets.token_urlsafe(32)` salvo com `{token, port, enabled}` em
+  `<pasta de dados>/remote.json`. "Desconectar aparelhos" troca o token.
+- Descoberta do IP da rede só com a biblioteca padrão (truque do UDP para
+  10.255.255.255 e `getaddrinfo`), filtrando IPs privados.
+- QR code em SVG gerado pelo `segno`.
+- **`RemoteGuard`**, middleware ASGI registrado logo após criar o app. Decide
+  "remoto" pela **porta do listener** (`scope["server"][1]`), nunca pelo IP de quem pede.
+  Pela porta remota:
+  - Host precisa ser um IP da rede com a porta remota (senão 400). Origin, em
+    métodos que alteram algo, precisa bater com o Host (senão 403).
+  - `GET /pair?k=<token>` confere com `hmac.compare_digest`, grava o cookie
+    `aidc_remote` (HttpOnly, SameSite=Strict, 30 dias) e redireciona 303 para `/`.
+    Token errado: página 403 em português.
+  - Sem cookie: 401 JSON `{"kind": "pairing"}` em `/api/*`, página explicativa no resto.
+  - Com cookie: **allowlist** (nega tudo o que não estiver listado). Rotas de
+    administração (provedores e chaves de API, baixar e apagar modelos, tradutores,
+    ligar o Ollama, `/api/remote`) dão 403 "Esta função está disponível só no PC."
+  - Corpo acima de 1 MB (20 MB na importação) dá 413; `Transfer-Encoding` dá 411.
+  - Pelo 127.0.0.1: o Host precisa ser loopback e o Origin, se vier, também.
+- `/docs`, `/redoc` e `/openapi.json` desligados.
+- Rotas novas: `GET/POST /api/remote` (só no PC), `GET /api/remote-client`, e
+  `"remote_client"` em `GET /api/status`.
+- **Brecha de chave de API corrigida** (`app/providers.py`): trocar o endereço de um
+  provedor sem mandar a chave junto apaga a chave salva; com chave em variável de
+  ambiente a troca é recusada.
+- `desktop.py` e `run.py` criam o controlador, ligam o modo remoto se ele estava
+  ligado e desligam ao sair.
+- Interface no PC: botão **Remoto** no topo (fica com a cor de destaque quando ligado),
+  painel à direita com a chave liga/desliga, links com "Copiar", QR code,
+  "Desconectar aparelhos" e ajuda (mesma rede Wi-Fi, Firewall na primeira vez, rede
+  marcada como Privada, sem criptografia). No aparelho remoto, `body.remote-client`
+  esconde tudo com a classe `.pc-only`.
+- `segno` em `requirements.txt` e em `hiddenimports` de `packaging/aidungeon.spec`.
+- Testes: `tests/test_remote_mode.py` (45 testes).
+
+### Referência rápida (para as próximas etapas)
+
+- `RemoteController(path, host=None, port=None, addresses=None, starter=None, reserved_ports=())`:
+  `attach(app)`, `start()`, `start_if_enabled()`, `stop()`, `set_enabled(bool)`,
+  `rotate()`, `status()`, `is_remote(scope)`.
+- Simular o aparelho remoto num teste: `RemoteController(path, host="0.0.0.0", port=8765,
+  addresses=["192.168.0.10"], starter=NullListener)`, `create_app(..., remote=controller)`,
+  `controller.set_enabled(True)` e `TestClient(app, base_url="http://192.168.0.10:8765")`.
+- Erros JSON da guarda: `kind` = `pairing` (401), `local_only` (403), `host` (400),
+  `origin` (403), `too_large` (413), `length_required` (411), `invalid` (400).
+- JS: `state.remoteClient`, `state.remote`, `detectRemoteClient()`, `refreshRemote()`,
+  `renderRemote(st)`, `changeRemote(body)`, `rotateRemote()`; `api()` recarrega a
+  página ao receber 401 `pairing`.
+
+### Pendências conhecidas da etapa 1
+
+- Nada foi testado em `0.0.0.0` nem num celular de verdade (fica para a etapa 5): o
+  aviso do Firewall, o acesso pela rede e a leitura do QR pela câmera.
+- `log_level="warning"` do segundo servidor vale para o processo todo: depois que o
+  modo remoto sobe, o log de acessos do servidor local também some do `app.log`.
+  Aceito de propósito (mantém o link com o token fora do log).
+- Desligar o modo remoto no meio de uma geração pedida pelo celular leva ~3 s; a
+  geração termina e é salva, mas aquele pedido recebe 500 e o uvicorn registra um
+  `CancelledError`.
+- Pela porta remota, Host por nome (`nome-do-pc.local`) dá 400: só IPs privados
+  descobertos são aceitos. Com VPN ou adaptadores virtuais, o primeiro IP (o do QR)
+  pode não ser o do Wi-Fi; todos aparecem como links.
+- O token fica em texto puro em `remote.json` (as chaves de API usam DPAPI).
+- Duas instâncias do jogo dividem o mesmo `remote.json`.
+- `SameSite=Strict` + redirect: se o link for aberto a partir de outro app, o
+  navegador pode não mandar o cookie no redirect; a página "não conectado" tem um
+  "Tente de novo". Não conferido em navegadores de celular.
+
+## Etapa 2: sincronização entre aparelhos (implementada, falta conferir)
+
+O PC e o celular podem estar com a mesma aventura aberta. Antes, um turno feito no
+aparelho A só aparecia no B recarregando; o B levava um 409 seco se enviasse
+enquanto o A gerava; o B não conseguia parar a geração do A; e Desfazer, Tentar de
+novo ou Editar de um aparelho desatualizado podiam destruir turnos do outro.
+
+### O que foi pedido, e o que existe no código
+
+Servidor:
+
+1. **Contador de revisão por aventura**, em memória, que sobe a cada gravação (geração,
+   tradução, tradução de trecho) e na remoção. Existe: a classe de sincronização em
+   `app/server.py` (`saved()`, `rev`, e também `seq`, que conta gravações de todas as
+   aventuras).
+2. **`GET /api/sync?story=<id>&rev=<n>`**, barato (sem ler arquivo, sem trava):
+   `{rev, busy, busy_story_id, live_version, translate_version, latest, seq, latest_seq}`,
+   ou `{unchanged: true, rev}` quando nada mudou. `busy_story_id` é marcado assim que a
+   trava é pega, inclusive enquanto a entrada em português é traduzida antes da
+   geração. Está na allowlist remota. Existe.
+3. **Concorrência otimista**: `undo`, `retry`, `PUT turns/{tid}` (inclusive com
+   `discard_after`) e `PUT turns/{tid}/version` aceitam `expect_turns` e `expect_last`;
+   se não baterem, 409 `{"kind": "stale", "error": "A aventura mudou em outro aparelho. ..."}`
+   e nada muda. São opcionais. O formulário de Configurações manda só o que mudou
+   (`settingsDiff` no `app.js`). Existe.
+4. **Gravação mais robusta no Windows** (`app/storage.py`): `_when_free` repete
+   `os.replace` e as leituras quando dão `PermissionError` (arquivo aberto por outra
+   leitura naquele instante). Existe.
+
+Página (`web/app.js`):
+
+5. **Consulta a cada 2 s** com a aba visível (pausa escondida; consulta na hora ao voltar,
+   em `focus` e em `online`), sem duas consultas ao mesmo tempo (`scheduleSync`,
+   `syncTick`, `syncNow`; 700 ms enquanto outro aparelho gera). Existe.
+6. **Aplicação leve** quando a revisão muda: atualiza história, barra rápida e contexto
+   sem resetar o formulário de Configurações em edição, sem apagar o relatório e sem
+   rolar a tela se o leitor não estava no fim. Memória ou Editar abertos ficam como
+   estão, com o aviso "A aventura mudou em outro aparelho" (`.form-stale`). Existe;
+   conferir os casos.
+7. **Outro aparelho gerando** (`state.remoteBusy`, `setRemoteBusy`): trava os mesmos
+   controles que `setBusy`, mostra Parar (POST `/api/stop`, global), mostra a narração
+   do outro aparelho ao vivo e o raciocínio no painel, e o status "Outro aparelho está
+   gerando…". No fim, espera a trava livre **e** a revisão subir antes de buscar a
+   aventura. Existe.
+8. Enviar durante a geração do outro aparelho não perde o texto digitado e mostra um
+   aviso; 409 `stale` dispara nova sincronização e mostra a mensagem. Existe.
+9. Desfazer, Tentar de novo, Editar e a troca de versão mandam `expect_turns`/`expect_last`. Existe.
+10. **Celular dormindo ou rede caindo**: erro de rede (status 0) ou volta do segundo
+    plano no meio de uma geração não deixam erro nem `state.busy` preso; a página
+    consulta `/api/sync` até a trava soltar e busca a aventura (`state.recovery`). Existe;
+    conferir.
+11. Aviso "Outra aventura está em uso em outro aparelho: <título>" com botão para
+    abrir (sem trocar sozinho), quando outra aventura foi gravada depois que esta foi
+    aberta aqui. **Era o que o agente estava ajustando quando parou** (lógica com
+    `seq`/`latest_seq`/`state.syncSeqBase`); os testes dele passavam depois dos ajustes.
+
+Testes: `tests/test_multi_device.py`.
+
+### O que falta na etapa 2
+
+- Ler o diff da etapa 2 inteiro e conferir os 11 itens acima, principalmente o 6, o 10
+  e o 11.
+- Conferir no navegador com dois "aparelhos" (duas abas, uma pela porta local e outra
+  pela porta remota com `AIDC_REMOTE_HOST=127.0.0.1`), com backend falso: turno feito
+  numa aparece na outra, Parar de uma para a outra, Desfazer desatualizado é recusado.
+- Registrar as pendências encontradas nesta seção.
+
+## Etapa 3: layout de celular em modo retrato (a fazer)
+
+A página é aberta em celulares (360–430 px de largura, toque, teclado virtual) pelo
+modo remoto. Problemas de hoje: a barra do topo quebra em 4–5 linhas; a história fica
+com ~250–350 px; os painéis laterais são camadas sem fundo escurecido e dois podem
+abrir ao mesmo tempo (o da direita esconde o da esquerda: bug real até 1100 px); o
+iOS dá zoom em todo campo (fonte < 16 px); o teclado cobre a caixa de texto; os alvos
+de toque têm ~29 px (as setas de versão, ~18 px, coladas em texto clicável); várias
+coisas só existem no hover (dicas `title`, marca do modo de edição, o original em
+inglês no modo traduzido); a rolagem automática puxa a história para baixo a cada
+350 ms durante a geração, e não dá para ler; o balão de tradução abre no ponto do
+toque como um popover de mouse.
+
+**O desktop (tela larga, mouse) tem que ficar exatamente como está.** A camada de
+celular fica atrás de media queries: `@media (max-width: 560px)` para o layout e
+`(pointer: coarse)` para o tamanho de toque, com **uma** constante `matchMedia` por
+consulta no `app.js` (já existe `narrowScreen` para 1100 px; criar, por exemplo,
+`phoneScreen` e `coarsePointer`) para o JS e o CSS não se desencontrarem.
+
+O que fazer:
+
+1. **Meta tags** no `index.html`: `content="width=device-width, initial-scale=1,
+   viewport-fit=cover, interactive-widget=resizes-content"` (nunca `maximum-scale`),
+   `<meta name="theme-color" content="#0d0e0b">`, `apple-mobile-web-app-capable` e
+   `status-bar-style`, um `apple-touch-icon` e um manifest pequeno servido em
+   `/static` (nome "AI Dungeon Classic", `display: standalone`; o ícone de `assets` já
+   é servido em `/favicon.ico`; se precisar de rota para PNG, criar no `server.py` e
+   incluir na allowlist remota). Sem service worker (a rede local é HTTP puro).
+2. **Altura e teclado**: `body` com `100dvh` e `100%` de reserva; um listener de
+   `visualViewport` `resize` que define `--app-h` (no iOS o teclado não redimensiona o
+   layout), e `height: var(--app-h, 100dvh)`. Áreas seguras: `env(safe-area-inset-*)`
+   na barra do topo, na caixa de texto e no fim das folhas.
+3. **Barra do topo até 560 px**: uma linha com o nome curto ou o título da aventura
+   (com reticências), o ponto de status como botão que mostra a mensagem ao tocar
+   (hoje é só `title`) e um botão **Menu**. O menu é uma folha com Nova aventura,
+   Carregar, Memória, Raciocínio, Contexto, Modelos, Depuração (e Remoto, se não for
+   aparelho remoto), reaproveitando `toggleView` e as funções `open*Dialog`. Os botões
+   atuais ficam no DOM para o desktop e somem no celular.
+4. **Painéis até 560 px**: folhas de tela cheia com cabeçalho fixo e botão de fechar de
+   44 px. **Uma folha por vez** sempre que `narrowScreen` valer (no `showView`, fechar a
+   camada do outro lado): isso também corrige o bug do painel esquerdo escondido até
+   1100 px. `overscroll-behavior: contain`, e `history.pushState` ao abrir + `popstate`
+   fechando, para o gesto de voltar do Android fechar o painel em vez de sair da página.
+5. **Caixa de texto até 560 px**: linha 1 com Do/Say/Story (controle segmentado) e
+   Continuar / Tentar de novo / Desfazer / Editar compactos (rótulos curtos, cada um
+   com pelo menos 44 px de altura em toque); linha 2 com o campo e Enviar/Parar.
+   A barra rápida (Modelo, Idioma) e as opções que hoje somem abaixo de 560 px (Raw
+   baseline, Texto original, Rolagem automática) vão para uma folha **Opções** no menu,
+   em vez de `display: none`. Com o campo focado, esconder a linha secundária para o
+   teclado deixar espaço para a história; altura máxima do campo ~6rem.
+6. **Rolagem automática**: trocar "sempre puxar para o fim" por "grudar no fim": seguir
+   o texto ao vivo só se o leitor estava a ~80 px do fim; senão, mostrar uma pílula
+   "novo texto" acima da caixa que pula para o fim. No desktop, só se o significado da
+   caixa de seleção continuar (ligada = grudar no fim; desligada = nunca rolar).
+7. **Campos**: em `(max-width: 560px), (pointer: coarse)`, todo `input`, `select` e
+   `textarea` com `font-size: 16px` (campo principal, seletores da barra rápida,
+   configurações, diálogos, grade de cenários, caixa de modelos, `#rs-budget`,
+   `#rs-view`, `#tr-bubble-translator`), para o iOS não dar zoom ao focar.
+8. **Alvos de toque** em `(pointer: coarse)`: botões, `.button-link`, `.small-btn`,
+   `.tab`, `.icon`, `.panel-close` com mínimo de 44 px de altura/largura; o seletor de
+   versão (‹ i/n ›) vira uma linha própria abaixo do parágrafo com setas de 44 px;
+   áreas maiores para caixas de seleção/rádios e para o Apagar da lista de aventuras.
+9. **Hover**: regras `:hover` dentro de `@media (hover: hover)`; no modo de edição em
+   toque, contorno tracejado fixo em `[data-turn]`/`[data-edit]`;
+   `-webkit-tap-highlight-color: transparent` com estados `:active` visíveis.
+10. **Balão de tradução no celular**: folha inferior (fixa, largura total, acima da área
+    segura) em vez das coordenadas do toque; fechar ao rolar o `#main`, além do
+    `wheel`; no modo traduzido (`renderTranslated`), tocar num parágrafo oferece "Ver
+    original" nessa folha (hoje o original em inglês só aparece no `title`).
+11. **Foco**: proteger as chamadas `input.focus()` feitas pelo código (depois de cada
+    geração, ao trocar de modo, ao abrir Editar/Memória) com `!coarsePointer`, para o
+    teclado não subir por cima da narração; `enterkeyhint="send"` no `#input`; em toque,
+    Enter com o campo **vazio** não manda Continuar (precisa do botão), e no modo Story o
+    Enter quebra linha (teclado de celular não tem Shift+Enter).
+12. **Avisos no celular**: com botão de fechar (×), no máximo 2–3 linhas; avisos
+    informativos somem sozinhos depois de alguns segundos; erros ficam até fechar.
+13. **Aparelho remoto**: com `remote_client`, o menu não mostra Remoto e as telas de
+    administração escondidas na etapa 1 continuam escondidas.
+
+`window.confirm` pode continuar (funciona no celular). Nada novo pode depender de hover.
+Não quebrar as funções que os testes extraem pelo nome.
+
+Conferir: `node --check`, a suíte inteira, e no navegador em 390×844 e em 1920×1030
+(etapa 5).
+
+## Etapa 4: revisão adversarial e correções (a fazer)
+
+Mesmo método das versões anteriores: um revisor por área procura problemas no diff
+das etapas 1–3, cada achado passa por um verificador cético que tenta refutá-lo, e só
+os confirmados são corrigidos (com teste). Áreas:
+
+- **Segurança da guarda**: algum caminho da porta remota que escape da allowlist
+  (`/static` com `..`, HEAD/OPTIONS, rota nova sem classificação, cookie aceito sem
+  token, Host/Origin forjados, DNS rebinding, CSRF de outro site no celular, o token
+  aparecendo em log ou no histórico).
+- **Corridas da sincronização**: duas gerações seguidas, Parar de outro aparelho,
+  troca de versão durante a tradução, aventura apagada enquanto outro aparelho a
+  mostra, celular acordando no meio de uma geração, `rev`/`seq` depois de reiniciar o app.
+- **Layout de celular**: regressão no desktop, folhas que ficam abertas por baixo,
+  `popstate` em excesso, foco e teclado, tradução em folha inferior.
+- **Regressões gerais**: modo desktop (`desktop.py`), `run.py`, instalador
+  (o `segno` precisa estar no app congelado), tradução, versões do Tentar de novo.
+
+## Etapa 5: verificação (a fazer)
+
+- **Navegador, no próprio PC**: subir um servidor de conferência em 127.0.0.1 com
+  backend falso e pastas temporárias de saves e dados (nunca as do usuário), com
+  `AIDC_REMOTE_HOST=127.0.0.1` para o listener remoto. Conferir em 1920×1030 (desktop
+  igual ao de antes) e em 390×844 (celular), as duas portas lado a lado, os fluxos da
+  etapa 2 e os itens da etapa 3. A página leva ~10 s para carregar a aventura;
+  reiniciar o servidor depois de mudar Python.
+- **Celular de verdade** (feito pelo dono do projeto, porque abre a rede): ligar o modo
+  remoto, aceitar o Firewall do Windows para redes privadas (pede administrador),
+  conferir que o Wi-Fi está como rede Privada, ler o QR com a câmera, jogar alguns
+  turnos, girar a tela, abrir o teclado, deixar o celular dormir no meio de uma geração,
+  "Desconectar aparelhos".
+
+## Etapa 6: README, versão e instalador (a fazer)
+
+- README: seção "Modo remoto" (como ligar, Firewall, rede Privada, Wi-Fi de visitantes
+  bloqueia, sem criptografia: só em rede de casa, "Desconectar aparelhos", o que fica só
+  no PC), linha na tabela de recursos, `AIDC_REMOTE_PORT` e `AIDC_REMOTE_HOST` em
+  "Variáveis de ambiente", notas da 0.7.0.
+- `app/__init__.py`: `__version__ = "0.7.0"` (o instalador lê a versão dali; conferir
+  `packaging/` e `build.bat`).
+- Instalador: `cmd /c "<caminho completo>\build.bat"` (o `cmd /c build.bat` sozinho não
+  herda a pasta). Apagar `dist\installer\AIDungeonClassic-Setup-<versão>.exe` antes,
+  senão o Inno Setup dá "EndUpdateResource failed (110)". Abrir o app instalado e
+  conferir que o QR code aparece (`segno` congelado).
+- Publicar (push no `main` e release) só quando o dono do projeto pedir.
