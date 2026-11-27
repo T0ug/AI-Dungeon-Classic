@@ -9,6 +9,10 @@ Não é um chatbot. No preset Classic 2019, o modelo recebe uma narrativa incomp
 continua (`/api/generate` com `raw: true`, sem system prompt, sem template de chat). Para
 modelos de chat atuais há um **modo chat** opcional (veja "Formato do prompt").
 
+> **Versão 0.7.1**: **segundo plano**. No app de janela, com o modo remoto ligado, fechar a
+> janela deixa o jogo rodando na bandeja do Windows para continuar pelo celular; abrir o
+> atalho de novo só traz a janela de volta.
+>
 > **Versão 0.7.0**: **modo remoto**. O jogo que roda neste PC pode ser aberto no celular,
 > num tablet ou em outro computador da rede de casa, pelo navegador, sem app e sem internet:
 > liga no botão **Remoto** e conecta lendo um QR code. A página ganhou um layout de celular
