@@ -1,0 +1,293 @@
+# Plano: assistente de aventura com IA (versão 0.8.0)
+
+Este arquivo guarda o plano inteiro do assistente de aventura e o ponto em que o
+trabalho parou, para continuar em qualquer máquina, com ou sem o Claude. Atualize a
+seção "Estado atual" sempre que uma etapa terminar.
+
+## O que é o assistente
+
+Um segundo modelo, que conversa com o jogador em português, entende como o harness
+monta o prompt do narrador e ajusta a aventura por ele. Ele nunca narra a história: o
+narrador continua sendo o modelo escolhido para a aventura.
+
+Dois usos:
+
+1. **Criação com IA.** Em Nova aventura, o jogador escolhe **Manual** (o formulário de
+   hoje) ou **Com IA**. Com IA, escolhe o modelo do assistente e conversa: o assistente
+   pergunta (gênero, tom, protagonista, mundo, ritmo, idioma, modelo narrador...) e
+   monta título, contexto permanente, memória, abertura, modelo, preset e a instrução de
+   sistema do narrador (quando o narrador é de chat). No fim, **preenche o formulário**
+   e mostra um resumo; o jogador revisa, pode editar e clica **Começar**.
+2. **Ajustes durante o jogo.** Um painel **Assistente**, usado em paralelo com o
+   narrador (não espera a geração terminar). O jogador pede ("narrador mais sombrio",
+   "respostas mais curtas", "lembre que a espada quebrou", "mais falas dos outros
+   personagens") e o assistente, olhando o contexto atual do narrador, responde com uma
+   **proposta**: o que muda em cada campo, antes e depois, com **Aplicar**. Depois de
+   aplicada, **Desfazer ajuste** volta ao que era.
+
+## Decisões tomadas (27/11/2026, com o dono do projeto)
+
+| Pergunta | Decisão |
+|---|---|
+| Modelos do assistente | Só modelos que aceitam instrução de sistema: backends de chat (Ollama por `/api/chat`, OpenAI, Claude, 9router). Fora: `/v1/completions` e modelos base/GPT-2. O narrador pode ser qualquer modelo. |
+| Fim da criação | O assistente **preenche o formulário** Nova aventura e mostra um resumo; o jogador confirma em **Começar**. |
+| Ajustes no jogo | **Proposta com antes/depois + Aplicar**; depois de aplicada, **Desfazer ajuste**. Nada muda sem o clique. |
+| O que o assistente muda no jogo | **Textos e instrução do narrador** (título, contexto permanente, memória, abertura, `prompt.system_prompt`) e **parâmetros da narração** dentro de limites seguros (temperatura, tamanho da resposta, penalidade de repetição, tamanho mínimo, Strict Player Agency). **Não** troca modelo nem preset no jogo (pode sugerir, o jogador troca em Configurações). Nunca mexe nos turnos. |
+| Conversa | **Salva na aventura** (continua ao reabrir, aparece no celular, vai na exportação JSON). Nunca entra no prompt do narrador. |
+
+## Estado atual (27/11/2026)
+
+| Etapa | Situação |
+|---|---|
+| 0. Preparação (instrução do narrador no formulário, aplicar campos reaproveitável) | A fazer |
+| 1. Núcleo no servidor (prompts, protocolo, validação, conversa salva, rotas) | A fazer |
+| 2. Criação com IA (Nova aventura → Com IA) | A fazer |
+| 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | A fazer |
+| 4. Qualidade das conversas com modelos reais | A fazer |
+| 5. Revisão e verificação (navegador e celular) | A fazer |
+| 6. README, versão 0.8.0 e instalador | A fazer |
+
+Ponto de partida: release 0.7.1 (`main`), 476 testes.
+
+## Regras do projeto
+
+As mesmas de `docs/plano-modo-remoto.md` ("Regras do projeto"), em resumo:
+
+- Interface e comentários em português do Brasil, comentários explicando o porquê, sem
+  emojis. JavaScript puro, sem framework, sem build, sem CDN; Python só com a biblioteca
+  padrão e `requirements.txt`.
+- Testes novos em cada etapa; a suíte e `node --check web\app.js` passando no fim.
+  Funções do `app.js` extraídas pelos testes continuam autossuficientes (ou o stub do
+  teste é atualizado).
+- Nunca abrir porta em `0.0.0.0` nos testes. Nunca usar o Ollama de verdade em testes
+  automáticos (o dono costuma estar jogando); os testes usam `FakeChatBackend`. Sessões
+  curtas com modelos reais (etapa 4) só manualmente.
+- Rota nova precisa entrar na allowlist remota (`_REMOTE_ROUTES` em `app/remote.py`) ou
+  no `LOCAL_ONLY` do teste `test_every_route_of_the_app_is_either_allowed_or_pc_only`.
+- O desktop (tela larga, mouse) não muda além do que esta funcionalidade acrescenta; no
+  celular, o painel segue o padrão das folhas (`plano-modo-remoto.md`, etapa 3).
+
+## Desenho técnico
+
+### Como o assistente "informa o harness": bloco de proposta
+
+O assistente responde em texto (a conversa) e, quando tiver algo para aplicar, inclui
+**um** bloco no fim da mensagem:
+
+```
+<proposta>
+{"tipo": "ajuste", "campos": {"memory": "...", "inference.temperature": 0.9},
+ "motivos": {"memory": "Registra que a espada quebrou na ponte.", "inference.temperature": "Mais variação no tom."}}
+</proposta>
+```
+
+- O servidor separa o bloco do texto, interpreta o JSON (tolerante a cercas
+  ```` ```json ````), **valida** e guarda a proposta junto da mensagem. O jogador vê só o
+  texto e o cartão da proposta.
+- Proposta inválida (JSON quebrado, campo fora da lista, valor fora do limite, modelo que
+  não existe): o servidor devolve ao assistente, numa mensagem oculta, os erros
+  encontrados e pede o bloco corrigido (no máximo 2 vezes). Os erros aparecem na
+  Depuração do assistente. Se ainda falhar, a conversa segue sem proposta e o assistente
+  explica que não conseguiu montar.
+- **Por que não "tool calling" nativo:** os modelos locais pequenos erram chamadas de
+  ferramenta com frequência, e Ollama, OpenAI e Claude usam formatos diferentes. O bloco
+  funciona igual em qualquer modelo de chat e é validado do mesmo jeito. O esquema é o
+  mesmo que uma chamada de ferramenta usaria; dá para acrescentar ferramentas nativas
+  depois sem mudar o resto.
+- A saída do assistente é **dado**, nunca comando: só campos da lista, só valores
+  validados, e nada é aplicado sem o clique do jogador.
+
+Dois tipos de proposta:
+
+- `"tipo": "aventura"` (criação): `title`, `context`, `memory`, `opening`,
+  `texts_language` (`en`/`pt`), `narrator` (`backend`, `model`, `preset`),
+  `language_mode` (`en`, `direct_pt`, `argos`, `llm` + tradutor), `system_prompt` (só
+  com narrador de chat) e, opcionalmente, os parâmetros da lista do ajuste.
+- `"tipo": "ajuste"` (jogo): qualquer subconjunto de `title`, `context`, `memory`,
+  `opening`, `prompt.system_prompt`, `inference.temperature`, `inference.top_p`,
+  `inference.repeat_penalty`, `inference.num_predict`, `generation.min_words`,
+  `generation.player_agency`, cada um com um motivo curto.
+
+Limites seguros (`app/assistant.py`, uma tabela só): temperatura 0,1–1,5; top_p 0,5–1;
+repeat_penalty 1,0–1,3; num_predict 40–600 (e nunca acima do que o preset reserva no
+orçamento do prompt); min_words 0–200; textos com os mesmos tamanhos máximos das rotas de
+hoje. `system_prompt` passa de 4000 para 8000 caracteres (o do Qwen 3.5 já tem ~2000) e
+só é proposto quando o narrador está em modo chat.
+
+### O que o assistente sabe (instrução de sistema dele)
+
+Montada no servidor a cada mensagem (`app/assistant_prompts.py`), em português, em
+blocos:
+
+1. **Papel e conversa:** ajudar o jogador a montar ou ajustar a aventura; perguntar
+   pouco por vez (uma a três perguntas), oferecer sugestões concretas, resumir antes de
+   propor, nunca narrar a aventura nem escrever ações do jogador.
+2. **Manual do harness**, que é o que torna as propostas boas para o narrador:
+   - como o prompt é montado: contexto permanente sempre no topo, memória logo depois,
+     a abertura completa a última frase e sai depois de N turnos, turnos antigos saem
+     quando falta espaço, quantos tokens cabem (do preset/aventura atual);
+   - por tipo de narrador: **texto puro** (GPT-2 do AI Dungeon, modelos base) só
+     continua texto: tudo em prosa, inglês, segunda pessoa, curto, sem instruções, e a
+     abertura termina no meio de uma frase; **chat** (Qwen, Llama, Wayfarer, APIs) lê
+     a instrução de sistema, que define postura, estilo, tamanho e regras do narrador,
+     e o contexto permanente fica com os fatos do mundo;
+   - idioma: os campos são escritos no idioma do narrador (inglês para texto puro e
+     para os modos com tradução; português no Português direto), e a conversa com o
+     jogador é sempre em português.
+3. **Catálogo de agora:** modelos disponíveis por backend (de `/api/backends`), o preset
+   sugerido de cada um (`suggest_preset`), se é chat ou texto puro, os presets com o
+   que cada um muda, e os cenários prontos como exemplos de tom.
+4. **Estado da aventura** (só no ajuste): campos atuais, instrução do narrador atual,
+   parâmetros, o relatório do painel Contexto (`engine.context_report`: o que o
+   narrador recebe e quanto ocupa) e os últimos turnos que couberem no orçamento do
+   assistente.
+5. **Formato da proposta** e dois exemplos curtos.
+
+### Conversa salva
+
+- Na aventura: `story.assistant = {backend, model, messages: [...], applied: [...]}`.
+  Cada mensagem: `id`, `role`, `content` (o texto visível), `proposal` (validada, com os
+  valores "antes" de cada campo), `status` (`nova`, `aplicada`, `descartada`,
+  `desatualizada`), hora. `applied` guarda, por ajuste, antes e depois de cada campo
+  (para o Desfazer). Limite de mensagens guardadas (as 200 últimas; as antigas viram um
+  resumo).
+- Na criação, antes de existir aventura: rascunho em
+  `<pasta de dados>/assistente/<id>.json` (sobrevive a recarregar a página e aparece no
+  celular). Ao clicar Começar, a conversa vai para `story.assistant` e o rascunho some.
+- A conversa nunca entra no prompt do narrador; o `Story.to_dict()` a salva, a
+  exportação JSON a leva, a exportação em texto não.
+
+### Servidor
+
+- `app/assistant.py`: monta as mensagens (instrução + histórico que couber + a mensagem
+  nova), chama `complete_chat` do backend escolhido com streaming, separa e valida a
+  proposta, faz a correção automática, grava a conversa.
+- Rotas (todas de jogo, liberadas no modo remoto):
+  - `POST /api/assistant/drafts` (novo rascunho de criação), `GET /api/assistant/drafts/{id}`,
+    `POST /api/assistant/drafts/{id}/messages`;
+  - `POST /api/stories/{id}/assistant/messages`;
+  - `POST /api/stories/{id}/assistant/apply` (`message_id`, com `expect_*`);
+  - `POST /api/stories/{id}/assistant/undo` (`apply_id`);
+  - `POST /api/stories/{id}/assistant/discard` (`message_id`);
+  - `PUT /api/stories/{id}/assistant/model` (`backend`, `model`);
+  - `GET /api/assistant-live` (resposta sendo escrita, como `/api/live`) e
+    `POST /api/assistant/stop`.
+- **Em paralelo com o narrador:** a resposta do assistente **não** pega a trava de
+  geração. Há uma trava própria por aventura (uma resposta do assistente por vez; a
+  segunda pergunta recebe "o assistente ainda está respondendo"). Gravar a mensagem e
+  **Aplicar** pegam a trava de geração só pelo instante de ler e gravar; com uma
+  narração em andamento, Aplicar espera ela terminar (o botão fica "Aplicar quando a
+  narração terminar") em vez de mudar o prompt no meio.
+- **Proposta desatualizada:** cada proposta guarda o valor "antes" de cada campo.
+  Aplicar confere campo a campo; se algum mudou (o jogador editou, outro aparelho
+  aplicou), recusa com "o campo X mudou depois da proposta; peça de novo". O Desfazer só
+  volta um campo que ainda está com o valor "depois".
+- Aplicar e desfazer usam o mesmo caminho das rotas de hoje (`PATCH /api/stories/{id}`
+  e `PUT /settings`), refatorado em funções (etapa 0), com tradução e idioma dos campos
+  tratados igual.
+- Tudo grava pelo `TrackedStorage`: a revisão sobe e os outros aparelhos veem a conversa
+  e o ajuste pela sincronização que já existe.
+
+### Ollama: dois modelos ao mesmo tempo
+
+Assistente e narrador locais no mesmo Ollama disputam memória: se forem modelos
+diferentes, o Ollama pode descarregar um para carregar o outro, e os dois ficam lentos;
+sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
+
+- o seletor do assistente sugere, nesta ordem: o **mesmo modelo do narrador** (se for de
+  chat), um modelo por **API**, outro modelo local (com o aviso "dois modelos locais
+  diferentes disputam a placa de vídeo; a narração pode ficar mais lenta");
+- `keep_alive` e `num_ctx` próprios para o assistente (8192 por padrão no local);
+- enquanto o Ollama não começa a responder, a página mostra "na fila do Ollama".
+
+### Interface
+
+- **Nova aventura:** no topo do formulário, **Manual | Com IA**. Com IA: seletor do
+  modelo do assistente (só chat), a conversa (mensagens, caixa de texto, Enviar/Parar) e
+  um cartão "Até agora" com o que a última proposta já definiu. Quando chega a proposta
+  final, o formulário Manual é preenchido (inclusive o campo novo **Instrução do
+  narrador**) com o aviso "Preenchido pelo assistente: revise e clique Começar".
+- **Durante o jogo:** vista **Assistente** no painel esquerdo (botão no topo, item no
+  Menu do celular), ao lado de Raciocínio. Conversa, seletor do modelo, atalhos
+  ("Narrador mais sombrio", "Respostas mais curtas", "Mais diálogos", "Atualizar a
+  memória com o que aconteceu") e os cartões de proposta: cada campo com antes/depois
+  e o motivo, **Aplicar** e **Descartar**; aplicada, vira **Desfazer ajuste**.
+  Aplicar fica travado durante a narração (de qualquer aparelho) e libera sozinho.
+- **Celular:** a vista é uma folha de tela cheia como as outras; campos com 16 px;
+  cartões de proposta com o antes/depois empilhado.
+- Depuração do assistente (dentro do painel): mensagens enviadas ao modelo, resposta
+  bruta, propostas rejeitadas e os erros de validação.
+
+## Etapa 0: preparação (a fazer)
+
+- **Instrução do narrador no formulário Nova aventura** (`system_prompt` em `NewStoryIn`,
+  campo visível com narrador de chat, preenchido pelo preset escolhido). Útil já no modo
+  Manual, e é onde a criação com IA vai escrever.
+- Parâmetros opcionais em `NewStoryIn` (os da lista do ajuste).
+- Refatorar o que `PATCH /api/stories/{id}` e `PUT /settings` fazem em funções
+  (`apply_story_fields`, `apply_settings`) que as rotas e o assistente usam.
+- `system_prompt` até 8000 caracteres (rota, formulário de Configurações e validação).
+- Testes das rotas com os campos novos.
+
+## Etapa 1: núcleo no servidor (a fazer)
+
+- `app/assistant_prompts.py` (instrução, manual do harness, catálogo, formato) e
+  `app/assistant.py` (conversa, chamada com streaming, proposta, validação, correção,
+  gravação).
+- Rotas e feed ao vivo; allowlist remota.
+- Testes com `FakeChatBackend` roteirizado: proposta válida; JSON quebrado corrigido na
+  segunda tentativa; campo proibido e valor fora do limite recusados; desatualizada;
+  aplicar e desfazer; narração em andamento; duas aventuras; conversa salva e limitada;
+  rascunho que vira conversa da aventura; a instrução do assistente contém o manual e o
+  estado atual; nada da conversa entra no prompt do narrador.
+
+## Etapa 2: criação com IA (a fazer)
+
+- Manual | Com IA no formulário, seletor só com modelos de chat, conversa, "Até agora",
+  preenchimento do formulário com a proposta final.
+- Testes no Node (funções do `app.js` com DOM falso) e no navegador com backend falso.
+
+## Etapa 3: assistente durante o jogo (a fazer)
+
+- Vista Assistente, atalhos, cartões de proposta, Aplicar/Descartar/Desfazer, travas
+  durante a narração, propostas desatualizadas, sincronização entre aparelhos, folha no
+  celular.
+- Testes no Node e no navegador com dois aparelhos (como na etapa 2 do modo remoto).
+
+## Etapa 4: qualidade com modelos reais (a fazer)
+
+- Sessões curtas, manuais, com o dono do projeto: Qwen 3.5 local como assistente e
+  narrador; um modelo por API; GPT-2 como narrador (o assistente tem de escrever prosa
+  em inglês e uma abertura que termina no meio da frase).
+- Roteiro de conversas: criar fantasia, mistério e uma história em português direto;
+  ajustar tom, tamanho, memória e agência no meio de uma partida.
+- Ajustar a instrução do assistente com o que der errado; cada ajuste vira um teste que
+  confere a regra na instrução.
+
+## Etapa 5: revisão e verificação (a fazer)
+
+- Revisão com foco em: proposta que escapa da lista ou dos limites, aplicar no meio da
+  narração, corrida entre dois aparelhos aplicando, conversa crescendo sem limite,
+  custo de API (mensagens longas), regressões no formulário Manual e em Configurações.
+- Navegador (1920×1030 e 390×844, dois aparelhos) e celular de verdade.
+
+## Etapa 6: README, versão e instalador (a fazer)
+
+- README: seção "Assistente de aventura" (criação, ajustes, modelos aceitos, o que ele
+  pode mudar, o aviso dos dois modelos locais, custo por API), linha na tabela de
+  controles, notas da 0.8.0.
+- `app/__init__.py` em `0.8.0`, `build.bat`, conferir o programa gerado.
+- Publicar só quando o dono do projeto pedir.
+
+## Riscos e pontos em aberto
+
+- **Modelos pequenos** podem fazer perguntas demais, propor campos fracos ou quebrar o
+  JSON: a correção automática e o formulário revisável seguram o pior; a etapa 4 mede o
+  quanto.
+- **Custo por API:** cada mensagem do assistente manda a instrução (com o manual) e o
+  estado da aventura. Mostrar a estimativa de tokens por mensagem quando o backend for
+  pago.
+- **Idioma dos campos** com tradução ligada: o assistente escreve no idioma do narrador;
+  a rota de aplicar usa a mesma tradução e marcação de idioma do `PATCH` de hoje.
+- **Narrador de texto puro:** não há instrução de sistema; o ajuste de "postura" vira
+  mudança no contexto permanente e na memória, e o assistente precisa dizer isso.
