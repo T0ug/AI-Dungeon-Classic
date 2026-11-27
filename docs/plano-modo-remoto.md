@@ -24,7 +24,7 @@ página web já é a interface, então bastam quatro partes:
 | Etapa | Situação |
 |---|---|
 | 1. Rede, pareamento e segurança | **Concluída e testada** |
-| 2. Sincronização entre aparelhos | **Implementada, falta conferir** (o agente parou antes do relatório final, ver abaixo) |
+| 2. Sincronização entre aparelhos | **Concluída e conferida no navegador** |
 | 3. Layout de celular | **A fazer** |
 | 4. Revisão adversarial e correções | A fazer |
 | 5. Verificação no navegador e num celular de verdade | A fazer |
@@ -167,7 +167,7 @@ Valem para qualquer etapa:
   navegador pode não mandar o cookie no redirect; a página "não conectado" tem um
   "Tente de novo". Não conferido em navegadores de celular.
 
-## Etapa 2: sincronização entre aparelhos (implementada, falta conferir)
+## Etapa 2: sincronização entre aparelhos (concluída)
 
 O PC e o celular podem estar com a mesma aventura aberta. Antes, um turno feito no
 aparelho A só aparecia no B recarregando; o B levava um 409 seco se enviasse
@@ -225,14 +225,34 @@ Página (`web/app.js`):
 
 Testes: `tests/test_multi_device.py`.
 
-### O que falta na etapa 2
+### Conferência (27/11/2026)
 
-- Ler o diff da etapa 2 inteiro e conferir os 11 itens acima, principalmente o 6, o 10
-  e o 11.
-- Conferir no navegador com dois "aparelhos" (duas abas, uma pela porta local e outra
-  pela porta remota com `AIDC_REMOTE_HOST=127.0.0.1`), com backend falso: turno feito
-  numa aparece na outra, Parar de uma para a outra, Desfazer desatualizado é recusado.
-- Registrar as pendências encontradas nesta seção.
+Diff do servidor (`StorySync`, `TrackedStorage`, `check_expected`, `/api/sync`,
+`_when_free`) e da página (`syncNow`, `applySync`, `applyRemoteStory`,
+`checkOtherStory`, recuperação) lido por inteiro. No navegador, com duas abas (PC em
+`localhost:8798`, aparelho remoto pareado em `127.0.0.1:8799` com
+`AIDC_REMOTE_HOST=127.0.0.1`) e um backend falso que narra devagar:
+
+- Turno feito no PC: a aba remota trava os controles, mostra "Outro aparelho está
+  gerando…", Parar no lugar de Enviar, a narração ao vivo e, no fim, o turno novo.
+- Parar na aba remota interrompe a geração pedida pelo PC; fica o trecho já narrado.
+- Desfazer numa aba desatualizada: 409 "A aventura mudou em outro aparelho" e nenhum
+  turno apagado no servidor.
+- Aventura criada pelo outro aparelho: aviso "Outra aventura está em uso em outro
+  aparelho: <título>" com o botão de abrir (item 11).
+- Pedido de jogada perdido no caminho (fetch rejeitado com o pedido já enviado): status
+  "A conexão com o jogo caiu. Reconectando…", a página espera a trava soltar, busca a
+  aventura, limpa a caixa (era a ação digitada ali) e avisa que a jogada foi concluída.
+- Memória aberta enquanto o outro aparelho joga: o texto digitado fica, aparece o aviso
+  `.form-stale` e o aviso geral.
+- Console sem erros além do 409 esperado.
+
+### Pendências conhecidas da etapa 2
+
+- Durante a recuperação de um pedido perdido, a página não mostra a narração ao vivo
+  da própria jogada (só "Reconectando…"); o texto aparece quando a trava solta.
+- Se o outro aparelho fizer duas gerações seguidas sem intervalo, esta página só busca
+  a aventura quando a trava fica livre numa consulta (aceito: o resultado final é o mesmo).
 
 ## Etapa 3: layout de celular em modo retrato (a fazer)
 
