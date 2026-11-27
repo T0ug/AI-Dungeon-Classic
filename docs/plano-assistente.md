@@ -1,8 +1,8 @@
 # Plano: assistente de aventura com IA (versão 0.8.0)
 
 Este arquivo guarda o plano inteiro do assistente de aventura e o ponto em que o
-trabalho parou, para continuar em qualquer máquina, com ou sem o Claude. Atualize a
-seção "Estado atual" sempre que uma etapa terminar.
+trabalho parou, para continuar em qualquer máquina, com ou sem o Claude. Atualize as
+seções "Estado atual" e "O que falta" sempre que uma etapa terminar.
 
 ## O que é o assistente
 
@@ -44,12 +44,104 @@ Dois usos:
 | 1. Núcleo no servidor (prompts, protocolo, validação, conversa salva, rotas) | **Concluída** |
 | 2. Criação com IA (Nova aventura → Com IA) | **Concluída** |
 | 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | **Concluída** |
-| 4. Qualidade das conversas com modelos reais | A fazer |
+| 4. Qualidade das conversas com modelos reais | A fazer (precisa do dono do projeto com os modelos dele) |
 | 5. Revisão e verificação (navegador e celular) | A fazer |
 | 6. README, versão 0.8.0 e instalador | A fazer |
 
 Ponto de partida: release 0.7.1 (`main`), 476 testes. Trabalho no branch **`assistente`**.
 Suíte no fim da etapa 0: **484 passed**; etapa 1: **506**; etapa 2: **512**; etapa 3: **518 passed**.
+A versão em `app/__init__.py` continua `0.7.1` (passa a `0.8.0` na etapa 6).
+
+O branch `assistente` foi enviado ao GitHub em 27/11/2026 (`origin/assistente`), sem
+merge no `main` e sem release: o instalador publicado continua sendo o da 0.7.1.
+
+## O que falta (27/11/2026)
+
+Tudo o que ainda não foi feito, em ordem. Os detalhes de cada etapa ficam nas seções
+delas, mais abaixo.
+
+### Etapas
+
+| Etapa | O que falta | Quem |
+|---|---|---|
+| 4. Qualidade com modelos reais | Rodar o roteiro da etapa 4 (8 itens) com o Qwen 3.5 de 2B ou 4B como narrador e assistente. Com os arquivos das conversas, ajustar a instrução do assistente (`app/assistant_prompts.py`) e o guia dos presets (`PRESET_GUIDE`), com um teste para cada regra nova. | O dono do projeto joga e manda os arquivos; o ajuste vem depois. |
+| 5. Revisão e verificação | Revisão do código do assistente (lista na etapa 5); fazer ou aceitar os itens das duas listas abaixo; conferir no navegador (PC e celular, dois aparelhos) e num celular de verdade. | Claude; o celular de verdade, o dono. |
+| 6. README, 0.8.0 e instalador | Seção "Assistente de aventura" no README e notas da 0.8.0; `app/__init__.py` em `0.8.0`; `build.bat` e conferir o programa gerado. Publicar (merge no `main`, tag `v0.8.0`, release com o instalador e o `.sha256`, como na 0.7.0) só quando o dono pedir. | Claude, com o OK do dono para publicar. |
+
+### Previsto no desenho e ainda não feito
+
+Estão descritos em "Desenho técnico", mas o código ainda não tem. Nenhum impede o uso do
+assistente; entram na etapa 5 (ou antes da etapa 4, se o dono preferir testar tudo de
+uma vez).
+
+1. **Depuração do assistente na tela.** Cada resposta já guarda a saída bruta do modelo
+   (`raw`) e as correções automáticas com os erros de validação (`debug`), mas só dá para
+   ver abrindo o arquivo da conversa. Falta uma seção recolhível no painel Assistente e
+   na criação com isso, por resposta, e, se valer a pena, a instrução enviada ao modelo
+   (hoje não é guardada; dá para remontar com `build_system_prompt`). Arquivos:
+   `web/index.html`, `web/app.js`, `web/style.css`; o servidor já tem os dados.
+2. **"Na fila do Ollama".** Enquanto o modelo não escreve nada, a página mostra "o
+   assistente está pensando…". Com uma narração em andamento no mesmo Ollama, dizer que
+   ele pode estar na fila, atrás da narração (o Ollama não informa a fila, mas a página
+   sabe que há narração em andamento). `assistantLivePoller` em `web/app.js`.
+3. **Estimativa de tokens com assistente por API.** Cada mensagem manda a instrução (com
+   o manual e o estado da aventura, uns 3 mil tokens) e o histórico que couber: até uns
+   9 mil tokens por mensagem. Com OpenAI, Claude ou 9router, mostrar a estimativa perto
+   do Enviar (a mesma conta de `history_budget`, com `CHARS_PER_TOKEN`).
+4. **Resumo das mensagens antigas.** O desenho dizia que, passando de 200 mensagens, as
+   antigas viravam um resumo; hoje `trim_conversation` só descarta as mais antigas. O
+   modelo já vê só as últimas que cabem (até 24) e os campos atuais da aventura, então
+   provavelmente basta corrigir o desenho. Decidir na etapa 5.
+5. **Guia dos presets na interface.** `PRESET_GUIDE` (`app/config.py`) só é usado pelo
+   assistente; falta a dica no seletor de preset (Nova aventura e Configurações) com o
+   "para que serve" e o "quando evitar". Os textos existem; falta levá-los à página e
+   mostrar.
+6. **`num_predict` do ajuste conferido com o contexto.** A criação recusa um
+   `num_predict` que chegue à metade do contexto do preset; o ajuste só confere 40 a
+   600. Numa aventura Classic 2019 (contexto de 1024), um ajuste para 600 seria aceito e
+   deixaria pouco espaço para a história. Corrigir em `validate_adjustment`
+   (`app/assistant.py`), com teste.
+
+### Limitações conhecidas (aceitas por enquanto)
+
+Vêm das pendências das etapas 2 e 3; a etapa 5 decide se alguma precisa mudar.
+
+- O rascunho da criação com IA é lembrado por aparelho (o id fica no navegador): começar
+  no PC e continuar no celular não acontece sozinho.
+- Uma resposta do assistente por vez em cada página: perguntando numa aventura e
+  trocando para outra, o Enviar espera a primeira terminar.
+- O texto ao vivo de uma resposta pedida por outro aparelho não aparece; ela aparece
+  inteira quando é gravada.
+- Uma aventura com campos muito longos e um assistente local diferente do narrador (8192
+  de contexto) ainda pode passar do contexto só com a instrução, e aí o Ollama corta o
+  começo dela. Raro; a etapa 4 diz se precisa de mais.
+
+## Como continuar em outra máquina
+
+Precisa de Windows, Python 3.10+, Node.js (alguns testes rodam funções do `app.js` no
+Node; sem ele esses testes são pulados) e, para a etapa 4, o Ollama com o Qwen 3.5 (2B ou
+4B).
+
+```powershell
+git clone https://github.com/T0ug/AI-Dungeon-Classic.git
+cd AI-Dungeon-Classic
+git checkout assistente
+.\setup.bat
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+node --check web\app.js
+```
+
+Numa cópia que já existe: `git fetch origin`, depois `git checkout assistente` e
+`git pull`. A suíte deve dar **518 passed**.
+
+Para continuar com o Claude Code, abra a pasta do projeto e peça, por exemplo:
+
+> Leia `docs/plano-assistente.md` e continue pela seção "O que falta". A etapa 4
+> precisa de mim com os modelos de verdade; sem isso, faça os itens de "Previsto no
+> desenho e ainda não feito" e a etapa 5. Siga as "Regras do projeto" e rode a suíte de
+> testes no fim de cada etapa.
+
+Ao terminar cada etapa, atualize "Estado atual" e "O que falta" e faça commit no branch.
 
 ## Regras do projeto
 
@@ -112,7 +204,7 @@ Dois tipos de proposta:
 
 Limites seguros (`app/assistant.py`, uma tabela só): temperatura 0,1–1,5; top_p 0,5–1;
 repeat_penalty 1,0–1,3; num_predict 40–600 (e nunca acima do que o preset reserva no
-orçamento do prompt); min_words 0–200; textos com os mesmos tamanhos máximos das rotas de
+orçamento do prompt; hoje só a criação confere isso, ver "O que falta", item 6); min_words 0–200; textos com os mesmos tamanhos máximos das rotas de
 hoje. `system_prompt` passa de 4000 para 8000 caracteres (o do Qwen 3.5 já tem ~2000) e
 só é proposto quando o narrador está em modo chat.
 
@@ -161,7 +253,7 @@ blocos:
   valores "antes" de cada campo), `status` (`nova`, `aplicada`, `descartada`,
   `desatualizada`), hora. `applied` guarda, por ajuste, antes e depois de cada campo
   (para o Desfazer). Limite de mensagens guardadas (as 200 últimas; as antigas viram um
-  resumo).
+  resumo; hoje elas só são descartadas, ver "O que falta", item 4).
 - Na criação, antes de existir aventura: rascunho em
   `saves/assistente/rascunhos/<id>.json` (sobrevive a recarregar a página e aparece no
   celular). Ao clicar Começar com `assistant_draft`, ele vira a conversa da aventura e o
@@ -212,7 +304,8 @@ API. A proposta traz o preset escolhido e uma frase com o motivo, que aparece no
   preset, uma descrição curta, para que tipo e tamanho de modelo serve, o que ele faz
   (contexto, tamanho da resposta, instrução do narrador, Strict Player Agency,
   continuações) e quando **não** usar. É a mesma fonte para o assistente e para uma
-  dica no seletor de preset da interface. Ponto de partida, a confirmar na etapa 4:
+  dica no seletor de preset da interface (a dica ainda não existe: "O que falta", item 5).
+  Ponto de partida, a confirmar na etapa 4:
   - **Qwen 3.5 — Narrativa (16k):** narrador de chat em parágrafo curto (até 150
     tokens), instrução de narrador detalhada, Strict Player Agency em "gerar de novo",
     contexto de 16k. Vai bem com modelos de chat pequenos, **de 2B a 4B** (experiência do
@@ -243,8 +336,10 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
 - o seletor do assistente sugere, nesta ordem: o **mesmo modelo do narrador** (se for de
   chat), um modelo por **API**, outro modelo local (com o aviso "dois modelos locais
   diferentes disputam a placa de vídeo; a narração pode ficar mais lenta");
-- `keep_alive` e `num_ctx` próprios para o assistente (8192 por padrão no local);
-- enquanto o Ollama não começa a responder, a página mostra "na fila do Ollama".
+- `keep_alive` e `num_ctx` próprios para o assistente (8192 por padrão no local; com o
+  mesmo modelo do narrador, o `num_ctx` do narrador, ver a revisão no fim da etapa 3);
+- enquanto o Ollama não começa a responder, a página mostra "na fila do Ollama" (ainda
+  não: hoje aparece "o assistente está pensando…", ver "O que falta", item 2).
 
 ### Interface
 
@@ -262,7 +357,8 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
 - **Celular:** a vista é uma folha de tela cheia como as outras; campos com 16 px;
   cartões de proposta com o antes/depois empilhado.
 - Depuração do assistente (dentro do painel): mensagens enviadas ao modelo, resposta
-  bruta, propostas rejeitadas e os erros de validação.
+  bruta, propostas rejeitadas e os erros de validação (ainda não existe na tela; os
+  dados ficam no arquivo da conversa, ver "O que falta", item 1).
 
 ## Etapa 0: preparação (concluída)
 
@@ -511,6 +607,8 @@ teste.
 - Revisão com foco em: proposta que escapa da lista ou dos limites, aplicar no meio da
   narração, corrida entre dois aparelhos aplicando, conversa crescendo sem limite,
   custo de API (mensagens longas), regressões no formulário Manual e em Configurações.
+- Os itens de "O que falta" (previstos no desenho e limitações conhecidas): fazer, ou
+  aceitar e corrigir o desenho; cada um que for feito ganha teste.
 - Navegador (1920×1030 e 390×844, dois aparelhos) e celular de verdade.
 
 ## Etapa 6: README, versão e instalador (a fazer)
@@ -528,7 +626,7 @@ teste.
   quanto.
 - **Custo por API:** cada mensagem do assistente manda a instrução (com o manual) e o
   estado da aventura. Mostrar a estimativa de tokens por mensagem quando o backend for
-  pago.
+  pago (ainda não: "O que falta", item 3).
 - **Idioma dos campos** com tradução ligada: o assistente escreve no idioma do narrador;
   a rota de aplicar usa a mesma tradução e marcação de idioma do `PATCH` de hoje.
 - **Narrador de texto puro:** não há instrução de sistema; o ajuste de "postura" vira
