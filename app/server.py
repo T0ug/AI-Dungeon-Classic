@@ -44,9 +44,32 @@ from .ollama_manager import MODE_LABELS
 from .paths import user_data_dir
 from .providers import PROVIDERS, ProviderStore
 from .remote import RemoteController, RemoteGuard, is_remote_request
+from .assistant import (
+    TEXT_FIELDS as ASSISTANT_TEXT_FIELDS,
+    AssistantFeed,
+    AssistantStopped,
+    Catalog,
+    CatalogModel,
+    ProposalError,
+    StaleProposal,
+    assistant_model_problem,
+    creation_to_new_story,
+    find_message,
+    get_value,
+    history_for_model,
+    is_raw_model,
+    message as assistant_message,
+    model_size_b,
+    new_conversation,
+    run_reply,
+    trim_conversation,
+    validate_adjustment,
+    validate_creation,
+)
+from .assistant_prompts import build_system_prompt
 from .scenarios import compose, list_scenarios
 from .storage import StorageManager, StoryNotFound
-from .story import Story, new_id
+from .story import Story, new_id, now_iso
 from .tokenizer import get_tokenizer
 from .translation import (
     ArgosLibrary,
@@ -116,6 +139,8 @@ class NewStoryIn(BaseModel):
     system_prompt: str | None = Field(None, max_length=SYSTEM_PROMPT_MAX)
     inference: "InferenceIn | None" = None
     generation: "GenerationIn | None" = None
+    # Rascunho da conversa de criação com o assistente: vira a conversa da aventura.
+    assistant_draft: str | None = Field(None, max_length=64)
 
 
 class ActIn(BaseModel):
@@ -395,6 +420,12 @@ class StorySync:
             self.latest, self.latest_seq = {"id": story.id, "title": story.title}, self.seq
             return rev
 
+    def touched(self, story_id: str) -> int:
+        """Mudou algo da aventura que não é o save dela (a conversa do assistente):
+        quem a tem aberta busca de novo, mas ela não vira "a aventura em uso"."""
+        with self._lock:
+            return self._bump(story_id)
+
     def deleted(self, story_id: str) -> None:
         with self._lock:
             # Quem está com ela aberta percebe a mudança e descobre que ela não existe mais.
@@ -427,6 +458,10 @@ class TrackedStorage:
         where = self._inner.delete(story_id)
         self._sync.deleted(story_id)
         return where
+
+    def save_assistant(self, story_id: str, data: dict) -> None:
+        self._inner.save_assistant(story_id, data)
+        self._sync.touched(story_id)  # os outros aparelhos veem a conversa nova
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -475,6 +510,41 @@ def _filename(title: str, ext: str) -> str:
     ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^A-Za-z0-9]+", "-", ascii_title).strip("-").lower() or "aventura"
     return f"{slug[:60]}.{ext}"
+
+
+# -- assistente de aventura (docs/plano-assistente.md) ------------------------------
+
+
+class AssistantModelIn(BaseModel):
+    backend: str = Field(max_length=40)
+    model: str = Field(min_length=1, max_length=200)
+
+
+class AssistantMessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    # Na primeira mensagem de uma aventura sem conversa: o modelo do assistente.
+    backend: str | None = Field(None, max_length=40)
+    model: str | None = Field(None, max_length=200)
+
+
+class AssistantMessageRef(BaseModel):
+    message_id: str = Field(min_length=1, max_length=64)
+
+
+class AssistantUndoIn(BaseModel):
+    apply_id: str = Field(min_length=1, max_length=64)
+
+
+class AssistantStopIn(BaseModel):
+    key: str = Field(min_length=1, max_length=64)  # id da aventura ou do rascunho
+
+
+class AssistantBusy(Exception):
+    """O assistente desta conversa ainda está respondendo."""
+
+
+ASSISTANT_BUSY_MESSAGE = "O assistente ainda está respondendo a mensagem anterior. Aguarde ou aperte Parar."
+GENERATING_MESSAGE = "A narração está em andamento: aplique o ajuste quando ela terminar."
 
 
 def apply_settings(settings: StorySettings, patch: SettingsIn) -> StorySettings:
@@ -744,6 +814,8 @@ def create_app(
             "error": error,
             "display": build_display(story) if story.settings.translation.enabled else None,
             "rev": sync.rev(story.id) if rev is None else rev,
+            # conversa do assistente de aventura (arquivo próprio, ao lado do save)
+            "assistant": storage.load_assistant(story.id),
         }
 
     # -- erros -----------------------------------------------------------------
@@ -781,6 +853,16 @@ def create_app(
     @app.exception_handler(StaleStory)
     async def _stale(request: Request, exc: StaleStory):
         return JSONResponse(status_code=409, content={"error": STALE_MESSAGE, "kind": "stale"})
+
+    @app.exception_handler(AssistantBusy)
+    async def _assistant_busy(request: Request, exc: AssistantBusy):
+        return JSONResponse(status_code=409, content={"error": ASSISTANT_BUSY_MESSAGE, "kind": "assistant_busy"})
+
+    @app.exception_handler(StaleProposal)
+    async def _stale_proposal(request: Request, exc: StaleProposal):
+        message = (f"A aventura mudou depois desta proposta (campo: {exc}). "
+                   "Peça de novo ao assistente para ele olhar a versão de agora.")
+        return JSONResponse(status_code=409, content={"error": message, "kind": "stale_proposal"})
 
     # -- status, backends e presets -----------------------------------------------
 
@@ -958,10 +1040,28 @@ def create_app(
             except BackendError as exc:
                 # A aventura fica salva; o jogador pode gerar a abertura depois com Continuar.
                 storage.save(story)
+                adopt_draft(story, body.assistant_draft)
                 return payload(story, error=exc.user_message)
             warning = refresh_display(story)
             storage.save(story)
+            adopt_draft(story, body.assistant_draft)
             return payload(story, report, _join(None if report.accepted else report.message, warning))
+
+    def adopt_draft(story: Story, draft_id: str | None) -> None:
+        """A conversa de criação (Com IA) vira a conversa da aventura: o assistente
+        continua de onde parou, já sabendo o que combinou com o jogador."""
+        if not draft_id:
+            return
+        try:
+            draft = storage.load_draft(draft_id)
+        except StoryNotFound:
+            return
+        if draft is None:
+            return
+        conversation = {k: v for k, v in draft.items() if k not in ("id", "kind")}
+        conversation["created_from_draft"] = draft_id
+        storage.save_assistant(story.id, conversation)
+        storage.delete_draft(draft_id)
 
     @app.post("/api/stories/{story_id}/act")
     def act(story_id: str, body: ActIn):
@@ -1146,6 +1246,300 @@ def create_app(
             storage.save(story)
             return payload(story, error=warning)
 
+    # -- assistente de aventura (docs/plano-assistente.md) -------------------------
+    # Roda em paralelo com o narrador: a resposta do assistente não pega a trava de
+    # geração (a conversa fica num arquivo próprio, ver storage.py). Só Aplicar e
+    # Desfazer mudam a aventura, e esses pegam a trava pelo instante de gravar.
+
+    afeed = AssistantFeed()
+    replying: set[str] = set()  # conversas com uma resposta em andamento
+    replying_lock = threading.Lock()
+    conversation_locks: dict[str, threading.Lock] = {}
+
+    def conversation_lock(key: str) -> threading.Lock:
+        """Ler, mudar e gravar uma conversa sem perder a mudança de outro pedido."""
+        with replying_lock:
+            return conversation_locks.setdefault(key, threading.Lock())
+
+    @contextmanager
+    def one_reply(key: str):
+        with replying_lock:
+            if key in replying:
+                raise AssistantBusy
+            replying.add(key)
+        try:
+            yield
+        finally:
+            with replying_lock:
+                replying.discard(key)
+
+    def assistant_catalog() -> Catalog:
+        """Modelos de agora: o que o assistente pode escolher para narrar e para ele."""
+        catalog = Catalog(chat_backends={n for n, c in backends.items() if hasattr(c, "complete_chat")})
+        for name, client in backends.items():
+            info = describe_backend(name, client, False)
+            if not info["configured"]:
+                continue  # API sem chave: nem aparece
+            catalog.backends.add(name)
+            if not info["reachable"]:
+                continue
+            catalog.listed.add(name)
+            for model in info["models"]:
+                chat = name in catalog.chat_backends and not is_raw_model(model)
+                catalog.models.append(CatalogModel(name, model, chat, model_size_b(model), suggest_preset(model, name)))
+        return catalog
+
+    def check_assistant_model(catalog: Catalog, backend: str, model: str) -> None:
+        problem = assistant_model_problem(catalog, backend, model)
+        if problem:
+            raise HTTPException(400, problem)
+
+    def converse(key: str, kind: str, text: str, load, save, story: Story | None = None) -> dict:
+        """Uma pergunta do jogador e a resposta do assistente, gravadas na conversa."""
+        catalog = assistant_catalog()
+        with one_reply(key):
+            with conversation_lock(key):
+                conversation = load()
+                check_assistant_model(catalog, conversation["backend"], conversation["model"])
+                conversation.setdefault("messages", []).append(assistant_message("user", text))
+                trim_conversation(conversation)
+                save(conversation)
+            backend_id, model = conversation["backend"], conversation["model"]
+            report = None
+            if story is not None:
+                try:
+                    report = engine.context_report(story)
+                except Exception:  # noqa: BLE001 - sem o relatório, o assistente ainda vê os campos
+                    logging.getLogger(__name__).warning("relatório de contexto indisponível", exc_info=True)
+            system = build_system_prompt(kind, catalog, story, report)
+            if kind == "criacao":
+                def validate(data):
+                    proposal = validate_creation(data, catalog)
+                    proposal["new_story"] = creation_to_new_story(proposal)
+                    return proposal
+            else:
+                def validate(data):
+                    return validate_adjustment(data, story)
+            stop = afeed.begin(key)
+            try:
+                reply = run_reply(backends[backend_id], backend_id, model, system, history_for_model(conversation),
+                                  validate, stop=stop, on_piece=lambda piece: afeed.add(key, piece))
+                answer = reply.message
+                if reply.hidden:
+                    answer["debug"] = reply.hidden  # correções automáticas: só na Depuração
+            except AssistantStopped:
+                answer = assistant_message("assistant", "(Resposta interrompida.)", stopped=True)
+            except BackendError as exc:
+                answer = assistant_message(
+                    "assistant", "(O modelo do assistente não respondeu: " + exc.user_message + ")", failed=True)
+            finally:
+                afeed.end(key)
+            with conversation_lock(key):
+                conversation = load()  # a versão de agora (Aplicar pode ter mudado um status no meio)
+                conversation.setdefault("messages", []).append(answer)
+                trim_conversation(conversation)
+                conversation["updated_at"] = answer["at"]
+                save(conversation)
+            return {"message": answer, "conversation": conversation}
+
+    def text_language(story: Story) -> str:
+        """Os textos do assistente vêm no idioma do narrador (ver assistant_prompts)."""
+        return "pt" if story.settings.prompt.language == "pt" else "en"
+
+    def apply_values(story: Story, values: dict, languages: dict | None = None,
+                     sources: dict | None = None) -> str | None:
+        """Muda os campos da lista do ajuste pelas mesmas funções de Configurações e
+        Memória. languages/sources: no Desfazer, o idioma e o original de antes."""
+        warning = None
+        texts = {k: v for k, v in values.items() if k in ASSISTANT_TEXT_FIELDS}
+        if texts:
+            language = text_language(story)
+            by_language: dict[str, dict] = {}
+            for name, value in texts.items():
+                by_language.setdefault((languages or {}).get(name, language), {})[name] = value
+            for lang, fields in by_language.items():
+                warning = _join(warning, edit_story_fields(story, fields, lang, canonical=True))
+            for name, source in (sources or {}).items():
+                if source:
+                    story.sources[name] = source
+        sections: dict[str, dict] = {"inference": {}, "generation": {}, "prompt": {}}
+        for name, value in values.items():
+            if "." in name:
+                section, key = name.split(".", 1)
+                sections[section][key] = value
+        if any(sections.values()):
+            patch = SettingsIn(
+                inference=InferenceIn(**sections["inference"]) if sections["inference"] else None,
+                generation=GenerationIn(**sections["generation"]) if sections["generation"] else None,
+                prompt=PromptIn(**sections["prompt"]) if sections["prompt"] else None,
+            )
+            warning = _join(warning, change_settings(story, patch))
+        return warning
+
+    # rascunhos (Nova aventura → Com IA)
+
+    def load_draft_or_404(draft_id: str) -> dict:
+        draft = storage.load_draft(draft_id)
+        if draft is None:
+            raise HTTPException(404, "Esta conversa de criação não existe mais.")
+        return draft
+
+    @app.post("/api/assistant/drafts")
+    def assistant_new_draft(body: AssistantModelIn):
+        check_assistant_model(assistant_catalog(), body.backend, body.model)
+        draft = {"id": new_id(), "kind": "criacao", **new_conversation(body.backend, body.model.strip())}
+        storage.save_draft(draft["id"], draft)
+        return {"draft": draft}
+
+    @app.get("/api/assistant/drafts/{draft_id}")
+    def assistant_get_draft(draft_id: str):
+        return {"draft": load_draft_or_404(draft_id)}
+
+    @app.delete("/api/assistant/drafts/{draft_id}")
+    def assistant_delete_draft(draft_id: str):
+        storage.delete_draft(draft_id)
+        return {"deleted": draft_id}
+
+    @app.put("/api/assistant/drafts/{draft_id}/model")
+    def assistant_draft_model(draft_id: str, body: AssistantModelIn):
+        check_assistant_model(assistant_catalog(), body.backend, body.model)
+        with conversation_lock(draft_id):
+            draft = load_draft_or_404(draft_id)
+            draft["backend"], draft["model"] = body.backend, body.model.strip()
+            storage.save_draft(draft_id, draft)
+        return {"draft": draft}
+
+    @app.post("/api/assistant/drafts/{draft_id}/messages")
+    def assistant_draft_message(draft_id: str, body: AssistantMessageIn):
+        load_draft_or_404(draft_id)
+        out = converse(draft_id, "criacao", body.text, lambda: load_draft_or_404(draft_id),
+                       lambda data: storage.save_draft(draft_id, data))
+        return {"message": out["message"], "draft": out["conversation"]}
+
+    # conversa de uma aventura (durante o jogo)
+
+    def load_conversation(story_id: str) -> dict:
+        conversation = storage.load_assistant(story_id)
+        if conversation is None:
+            raise HTTPException(400, "Escolha o modelo do assistente antes de conversar.")
+        return conversation
+
+    @app.get("/api/stories/{story_id}/assistant")
+    def assistant_get(story_id: str):
+        if not storage.exists(story_id):
+            raise StoryNotFound(f"Aventura não encontrada: {story_id}")
+        return {"assistant": storage.load_assistant(story_id), "rev": sync.rev(story_id)}
+
+    @app.put("/api/stories/{story_id}/assistant/model")
+    def assistant_story_model(story_id: str, body: AssistantModelIn):
+        if not storage.exists(story_id):
+            raise StoryNotFound(f"Aventura não encontrada: {story_id}")
+        check_assistant_model(assistant_catalog(), body.backend, body.model)
+        with conversation_lock(story_id):
+            conversation = storage.load_assistant(story_id) or new_conversation(body.backend, body.model.strip())
+            conversation["backend"], conversation["model"] = body.backend, body.model.strip()
+            storage.save_assistant(story_id, conversation)
+        return {"assistant": conversation}
+
+    @app.post("/api/stories/{story_id}/assistant/messages")
+    def assistant_story_message(story_id: str, body: AssistantMessageIn):
+        story = storage.load(story_id)  # fora da trava: só lê
+        if storage.load_assistant(story_id) is None and body.backend and body.model:
+            assistant_story_model(story_id, AssistantModelIn(backend=body.backend, model=body.model))
+        out = converse(story_id, "ajuste", body.text, lambda: load_conversation(story_id),
+                       lambda data: storage.save_assistant(story_id, data), story=story)
+        return {"message": out["message"], "assistant": out["conversation"]}
+
+    @contextmanager
+    def story_change(story_id: str):
+        """Aplicar e Desfazer: com a narração em andamento, esperam ela terminar."""
+        try:
+            with exclusive(story_id):
+                yield
+        except GenerationBusy:
+            raise HTTPException(409, GENERATING_MESSAGE) from None
+
+    @app.post("/api/stories/{story_id}/assistant/apply")
+    def assistant_apply(story_id: str, body: AssistantMessageRef):
+        with story_change(story_id), conversation_lock(story_id):
+            conversation = load_conversation(story_id)
+            try:
+                item = find_message(conversation, body.message_id)
+            except KeyError:
+                raise HTTPException(404, "Esta proposta não existe mais.") from None
+            proposal = item.get("proposal") or {}
+            if proposal.get("tipo") != "ajuste":
+                raise HTTPException(400, "Esta mensagem não tem uma proposta de ajuste.")
+            if item.get("status") != "nova":
+                raise HTTPException(409, f"Esta proposta já foi {item.get('status')}.")
+            story = storage.load(story_id)
+            changed = [c["field"] for c in proposal["changes"] if get_value(story, c["field"]) != c["before"]]
+            if changed:
+                item["status"] = "desatualizada"
+                storage.save_assistant(story_id, conversation)
+                raise StaleProposal(", ".join(changed))
+            entry = {"id": new_id(), "message_id": item["id"], "at": now_iso(),
+                     "changes": [{"field": c["field"], "before": c["before"], "after": c["after"],
+                                  "before_language": story.field_languages.get(c["field"], "en"),
+                                  "before_source": story.sources.get(c["field"])} for c in proposal["changes"]]}
+            warning = apply_values(story, {c["field"]: c["after"] for c in proposal["changes"]})
+            storage.save(story)
+            item["status"], item["apply_id"] = "aplicada", entry["id"]
+            conversation.setdefault("applied", []).append(entry)
+            storage.save_assistant(story_id, conversation)
+            return payload(story, error=warning)
+
+    @app.post("/api/stories/{story_id}/assistant/undo")
+    def assistant_undo(story_id: str, body: AssistantUndoIn):
+        with story_change(story_id), conversation_lock(story_id):
+            conversation = load_conversation(story_id)
+            entry = next((e for e in conversation.get("applied", []) if e.get("id") == body.apply_id), None)
+            if entry is None:
+                raise HTTPException(404, "Este ajuste não existe mais.")
+            if entry.get("undone"):
+                raise HTTPException(409, "Este ajuste já foi desfeito.")
+            story = storage.load(story_id)
+            changed = [c["field"] for c in entry["changes"] if get_value(story, c["field"]) != c["after"]]
+            if changed:
+                raise StaleProposal(", ".join(changed))
+            texts = [c for c in entry["changes"] if c["field"] in ASSISTANT_TEXT_FIELDS]
+            warning = apply_values(story, {c["field"]: c["before"] for c in entry["changes"]},
+                                   languages={c["field"]: c.get("before_language", "en") for c in texts},
+                                   sources={c["field"]: c.get("before_source") for c in texts})
+            storage.save(story)
+            entry["undone"] = now_iso()
+            try:
+                find_message(conversation, entry["message_id"])["status"] = "desfeita"
+            except KeyError:
+                pass  # a mensagem já saiu da conversa (limite de mensagens)
+            storage.save_assistant(story_id, conversation)
+            return payload(story, error=warning)
+
+    @app.post("/api/stories/{story_id}/assistant/discard")
+    def assistant_discard(story_id: str, body: AssistantMessageRef):
+        with conversation_lock(story_id):
+            conversation = load_conversation(story_id)
+            try:
+                item = find_message(conversation, body.message_id)
+            except KeyError:
+                raise HTTPException(404, "Esta proposta não existe mais.") from None
+            if item.get("status") == "nova":
+                item["status"] = "descartada"
+                storage.save_assistant(story_id, conversation)
+        return {"assistant": conversation}
+
+    # resposta sendo escrita e Parar
+
+    @app.get("/api/assistant-live")
+    def assistant_live(key: str = Query(max_length=64), v: int = -1):
+        if v == afeed.version:
+            return {"version": v, "unchanged": True}
+        return afeed.snapshot(key)
+
+    @app.post("/api/assistant/stop")
+    def assistant_stop(body: AssistantStopIn):
+        return {"stopping": afeed.stop(body.key)}
+
     @app.put("/api/stories/{story_id}/turns/{turn_id}/version")
     def select_version(story_id: str, turn_id: str, body: VersionIn):
         """Escolhe qual resposta guardada (Tentar de novo) vale para o turno."""
@@ -1209,7 +1603,11 @@ def create_app(
     def export(story_id: str, format: Literal["txt", "json"] = "txt"):
         story = storage.load(story_id)
         if format == "json":
-            content = json.dumps(story.to_dict(), ensure_ascii=False, indent=2)
+            data = story.to_dict()
+            conversation = storage.load_assistant(story_id)
+            if conversation is not None:
+                data["assistant"] = conversation  # a conversa com o assistente vai junto (o .txt não leva)
+            content = json.dumps(data, ensure_ascii=False, indent=2)
             media = "application/json"
         else:
             content = story.transcript()
@@ -1228,6 +1626,9 @@ def create_app(
                 story.id = new_id()
             story.touch()
             storage.save(story)
+            conversation = body.get("assistant") if isinstance(body, dict) else None
+            if isinstance(conversation, dict) and isinstance(conversation.get("messages"), list):
+                storage.save_assistant(story.id, conversation)
             return payload(story)
 
     # -- tradutores --------------------------------------------------------------

@@ -41,7 +41,7 @@ Dois usos:
 | Etapa | Situação |
 |---|---|
 | 0. Preparação (instrução do narrador no formulário, aplicar campos reaproveitável) | **Concluída** |
-| 1. Núcleo no servidor (prompts, protocolo, validação, conversa salva, rotas) | A fazer |
+| 1. Núcleo no servidor (prompts, protocolo, validação, conversa salva, rotas) | **Concluída** |
 | 2. Criação com IA (Nova aventura → Com IA) | A fazer |
 | 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | A fazer |
 | 4. Qualidade das conversas com modelos reais | A fazer |
@@ -49,7 +49,7 @@ Dois usos:
 | 6. README, versão 0.8.0 e instalador | A fazer |
 
 Ponto de partida: release 0.7.1 (`main`), 476 testes. Trabalho no branch **`assistente`**.
-Suíte no fim da etapa 0: **484 passed**.
+Suíte no fim da etapa 0: **484 passed**; no fim da etapa 1: **506 passed**.
 
 ## Regras do projeto
 
@@ -148,17 +148,26 @@ blocos:
 
 ### Conversa salva
 
-- Na aventura: `story.assistant = {backend, model, messages: [...], applied: [...]}`.
+- **Mudança na etapa 1:** a conversa **não** fica dentro do save. O narrador lê a
+  aventura no começo da geração e grava no fim, com a trava presa: no mesmo arquivo, a
+  resposta do assistente esperaria a narração terminar ou seria apagada pela gravação do
+  narrador. Ela fica em `saves/assistente/<id>.json`, ao lado do save
+  (`StorageManager.load_assistant`/`save_assistant`), sem disputar a trava; vai junto na
+  exportação JSON (chave `assistant`) e na importação, e vai para a Lixeira junto com a
+  aventura. O `payload` das rotas traz `assistant`, e gravar a conversa sobe a revisão
+  da aventura (`StorySync.touched`) sem torná-la "a aventura em uso".
+- A conversa: `{backend, model, messages: [...], applied: [...]}`.
   Cada mensagem: `id`, `role`, `content` (o texto visível), `proposal` (validada, com os
   valores "antes" de cada campo), `status` (`nova`, `aplicada`, `descartada`,
   `desatualizada`), hora. `applied` guarda, por ajuste, antes e depois de cada campo
   (para o Desfazer). Limite de mensagens guardadas (as 200 últimas; as antigas viram um
   resumo).
 - Na criação, antes de existir aventura: rascunho em
-  `<pasta de dados>/assistente/<id>.json` (sobrevive a recarregar a página e aparece no
-  celular). Ao clicar Começar, a conversa vai para `story.assistant` e o rascunho some.
-- A conversa nunca entra no prompt do narrador; o `Story.to_dict()` a salva, a
-  exportação JSON a leva, a exportação em texto não.
+  `saves/assistente/rascunhos/<id>.json` (sobrevive a recarregar a página e aparece no
+  celular). Ao clicar Começar com `assistant_draft`, ele vira a conversa da aventura e o
+  rascunho some.
+- A conversa nunca entra no prompt do narrador; a exportação JSON a leva, a exportação
+  em texto não.
 
 ### Servidor
 
@@ -288,7 +297,35 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
 - `system_prompt` até 8000 caracteres (rota, formulário de Configurações e validação).
 - Testes das rotas com os campos novos.
 
-## Etapa 1: núcleo no servidor (a fazer)
+## Etapa 1: núcleo no servidor (concluída)
+
+### O que foi feito (27/11/2026)
+
+- `app/config.py`: `PRESET_GUIDE` (para que modelo serve, o que faz, quando evitar), com
+  o Qwen 3.5 — Narrativa como primeira escolha para chats locais de 2B a 4B.
+- `app/assistant.py` (sem servidor nem rede): `split_reply` e `parse_block` (bloco
+  `<proposta>`, tolerante a cercas e a raciocínio `<think>`), `validate_creation` (modelo
+  instalado, preset existente e compatível, idioma, instrução só com preset de chat,
+  parâmetros nos limites, `num_predict` cabendo no contexto do preset) e
+  `creation_to_new_story`, `validate_adjustment` (só `ADJUST_FIELDS`, limites de
+  `PARAM_LIMITS`, instrução só com narrador de chat, sem mudança vazia), `Catalog` com o
+  tamanho do modelo pelo nome (`model_size_b`), `assistant_model_problem` (só chat),
+  `history_for_model` (as mensagens que cabem, começando pelo jogador, com o status das
+  propostas), `AssistantFeed` (texto ao vivo e Parar) e `run_reply` (pede a resposta,
+  confere a proposta e pede correção até 2 vezes).
+- `app/assistant_prompts.py`: `build_system_prompt("criacao" | "ajuste", ...)` com papel,
+  manual do harness, catálogo, guia dos presets, limites, estado da aventura (campos,
+  instrução, parâmetros, ocupação do prompt, turnos que saíram, últimos turnos) e formato.
+- `app/storage.py`: conversa e rascunhos ao lado do save (ver "Conversa salva").
+- `app/server.py`: rotas do assistente (lista abaixo), `apply_values` usando
+  `change_settings`/`edit_story_fields` da etapa 0 (textos no idioma do narrador; o
+  Desfazer devolve também o idioma e o original de antes), `adopt_draft` no Começar,
+  exportação e importação da conversa, erros `assistant_busy` e `stale_proposal`.
+- `app/remote.py`: rotas do assistente na allowlist remota.
+- Testes: `tests/test_assistant.py` (22). O teste de classificação de rotas troca também
+  `{draft_id}`.
+
+### O plano original da etapa 1
 
 - `app/assistant_prompts.py` (instrução, manual do harness, catálogo, formato) e
   `app/assistant.py` (conversa, chamada com streaming, proposta, validação, correção,

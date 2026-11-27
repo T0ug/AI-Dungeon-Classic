@@ -16,6 +16,12 @@ from .story import Story
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 TRASH_DIR = ".apagadas"
+# Conversa do assistente de aventura: um arquivo ao lado do save, não dentro dele.
+# O narrador lê a aventura no começo da geração e grava no fim; se a conversa
+# estivesse no mesmo arquivo, a resposta do assistente esperaria a narração
+# terminar ou seria apagada pela gravação do narrador (docs/plano-assistente.md).
+ASSISTANT_DIR = "assistente"
+DRAFTS_DIR = "rascunhos"  # conversas de criação, antes de a aventura existir
 # Esperas entre as tentativas quando o arquivo está ocupado (ver _when_free).
 BUSY_DELAYS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.5)
 
@@ -104,19 +110,59 @@ class StorageManager:
         with self._io:
             os.replace(source, target)
 
-    def save(self, story: Story) -> Path:
-        """Grava num arquivo temporário e troca no fim, para nunca deixar um save pela metade."""
-        path = self._path(story.id)
-        data = json.dumps(story.to_dict(), ensure_ascii=False, indent=2)
-        fd, tmp = tempfile.mkstemp(dir=self.root, prefix=f".{story.id}.", suffix=".tmp")
+    def _write_json(self, path: Path, data: Any) -> Path:
+        """Grava num arquivo temporário e troca no fim, para nunca deixar um arquivo pela metade."""
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(data)
+                fh.write(text)
             _when_free(lambda: self._replace(tmp, path))
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
         return path
+
+    def save(self, story: Story) -> Path:
+        return self._write_json(self._path(story.id), story.to_dict())
+
+    # -- conversa do assistente ------------------------------------------------
+
+    def _assistant_path(self, story_id: str) -> Path:
+        return self.root / ASSISTANT_DIR / self._path(story_id).name  # _path confere o id
+
+    def _draft_path(self, draft_id: str) -> Path:
+        if not _ID_RE.match(draft_id or ""):
+            raise StoryNotFound(f"Rascunho inválido: {draft_id!r}")
+        return self.root / ASSISTANT_DIR / DRAFTS_DIR / f"{draft_id}.json"
+
+    def _load_optional(self, path: Path) -> dict[str, Any] | None:
+        if not path.exists():
+            return None
+        try:
+            data = self._read_json(path)
+        except (FileNotFoundError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def load_assistant(self, story_id: str) -> dict[str, Any] | None:
+        """Conversa do assistente desta aventura (None: nunca houve)."""
+        return self._load_optional(self._assistant_path(story_id))
+
+    def save_assistant(self, story_id: str, data: dict[str, Any]) -> None:
+        self._write_json(self._assistant_path(story_id), data)
+
+    def load_draft(self, draft_id: str) -> dict[str, Any] | None:
+        return self._load_optional(self._draft_path(draft_id))
+
+    def save_draft(self, draft_id: str, data: dict[str, Any]) -> None:
+        self._write_json(self._draft_path(draft_id), data)
+
+    def delete_draft(self, draft_id: str) -> None:
+        path = self._draft_path(draft_id)
+        with self._io:
+            path.unlink(missing_ok=True)
 
     def exists(self, story_id: str) -> bool:
         """A aventura existe? Não abre o arquivo (seguro fora da trava de geração)."""
@@ -147,12 +193,28 @@ class StorageManager:
             with self._io:  # ninguém deste processo lê o arquivo enquanto ele vai para a Lixeira
                 recycled = send_to_recycle_bin(path)
             if recycled:
+                self._discard_assistant(story_id)
                 return "Lixeira do Windows"
         trash = self.root / TRASH_DIR
         trash.mkdir(exist_ok=True)
-        target = trash / f"{story_id}-{time.strftime('%Y%m%d-%H%M%S')}.json"
-        _when_free(lambda: self._replace(path, target))
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        _when_free(lambda: self._replace(path, trash / f"{story_id}-{stamp}.json"))
+        self._discard_assistant(story_id, trash, stamp)
         return str(trash)
+
+    def _discard_assistant(self, story_id: str, trash: Path | None = None, stamp: str = "") -> None:
+        """A conversa do assistente vai junto com a aventura (para o mesmo lugar)."""
+        path = self._assistant_path(story_id)
+        if not path.exists():
+            return
+        if trash is None:
+            with self._io:
+                if send_to_recycle_bin(path):
+                    return
+            trash = self.root / TRASH_DIR
+            trash.mkdir(exist_ok=True)
+            stamp = stamp or time.strftime('%Y%m%d-%H%M%S')
+        _when_free(lambda: self._replace(path, trash / f"{story_id}-{stamp}-assistente.json"))
 
     def list(self) -> list[dict[str, Any]]:
         items = []

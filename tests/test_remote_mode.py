@@ -537,7 +537,7 @@ def test_every_route_of_the_app_is_either_allowed_or_pc_only(rig):
         methods = getattr(route, "methods", None)
         if not methods:
             continue  # /static (montagem) é conferido à parte
-        path = route.path.replace("{story_id}", sid).replace("{turn_id}", tid)
+        path = route.path.replace("{story_id}", sid).replace("{turn_id}", tid).replace("{draft_id}", "ef" * 16)
         for method in methods - {"HEAD"}:
             assert remote_allowed(method, path) != ((method, route.path) in pc_only), (method, route.path)
 

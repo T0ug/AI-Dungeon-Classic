@@ -408,6 +408,49 @@ PRESET_LABELS = {
     "api_chat": "Modelo de chat por API",
 }
 
+# Guia dos presets para o assistente de aventura (e dicas na interface): para que
+# modelo cada um serve, o que faz e quando não usar. O assistente escolhe o preset
+# com o que combinou com o jogador; o nome do modelo (suggest_preset) é só o ponto
+# de partida. Um item por preset de PRESETS (um teste confere).
+PRESET_GUIDE: dict[str, dict[str, str]] = {
+    "qwen35_narrative": {
+        "para": "Narradores de chat locais pequenos, de 2B a 4B (Qwen 3.5, Llama 3.2, Gemma e outros). "
+                "Na experiência do dono do jogo, é o que melhor funciona com esses modelos.",
+        "faz": "Instrução de narrador detalhada, um parágrafo curto por turno (até 150 tokens, 40 a 70 palavras), "
+               "contexto de 16k com até 100 turnos, Strict Player Agency que gera de novo quando o modelo decide "
+               "pelo jogador. Funciona em inglês e em português direto.",
+        "evite": "Quando o jogador quer parágrafos longos, ou com narradores de texto puro (GPT-2, modelos base).",
+    },
+    "local_chat": {
+        "para": "Narradores de chat locais maiores (7B ou mais) ou quando o jogador quer respostas mais longas.",
+        "faz": "Instrução de narrador genérica, respostas de até 250 tokens (um ou dois parágrafos), contexto de 8k.",
+        "evite": "Com modelos de 2B a 4B: eles se perdem mais em respostas longas; prefira o Qwen 3.5 — Narrativa.",
+    },
+    "wayfarer": {
+        "para": "Modelos de aventura da LatitudeGames (Wayfarer, Muse, Harbinger, Hearthfire...).",
+        "faz": "A instrução recomendada pela LatitudeGames, respostas de até 150 tokens, contexto de 8k.",
+        "evite": "Com modelos que não são da LatitudeGames.",
+    },
+    "api_chat": {
+        "para": "Narradores por API: OpenAI, Claude e 9router.",
+        "faz": "Instrução de narrador, respostas de até 150 tokens e prompt limitado a 6000 tokens para o custo por "
+               "turno ficar previsível.",
+        "evite": "Com modelos locais do Ollama.",
+    },
+    "classic_2019": {
+        "para": "O GPT-2 do AI Dungeon 2 (modelo aidungeon), como em 2019.",
+        "faz": "Texto puro, sem instrução de narrador: o modelo só continua a história. Respostas curtas (60 tokens) "
+               "e contexto de 1024 tokens; contexto, memória e abertura precisam ser prosa em inglês.",
+        "evite": "Com qualquer modelo que não seja o GPT-2 do AI Dungeon, e em português direto.",
+    },
+    "modern_base": {
+        "para": "Modelos base atuais em texto puro (Qwen3-Base, Llama 3 base) e servidores /v1/completions.",
+        "faz": "Texto puro sem instrução de narrador, contexto de 4k, respostas curtas que continuam até umas 25 "
+               "palavras.",
+        "evite": "Com modelos de chat ou instruct, e em português direto.",
+    },
+}
+
 CHAT_BACKENDS = ("openai", "anthropic", "9router")
 
 
