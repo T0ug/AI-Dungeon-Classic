@@ -874,6 +874,7 @@ function applyPayload(data) {
     showOtherStory(null);
   }
   state.syncRev = data.rev ?? null; // a revisão desta cópia (ver a sincronização entre aparelhos)
+  state.assistantConv = data.assistant || null; // conversa do assistente desta aventura
   state.display = data.display || null;
   state.lastReport = data.report || null;
   if (state.story && state.story.id) localStorage.setItem(STORY_KEY, state.story.id);
@@ -883,6 +884,7 @@ function applyPayload(data) {
   fillSettings();
   fillQuickbar();
   refreshContext();
+  renderAssistantPanel();
   setBusy(state.busy);
   if (follow) scrollToEnd();
   else noteNewText();
@@ -2323,7 +2325,7 @@ const LANGUAGE_MODE_LABELS = {
   en: "inglês direto", direct_pt: "português direto", argos: "português com tradução local (Argos)",
   llm: "português com tradução por modelo de IA",
 };
-state.assist = { mode: "manual", draft: null, replying: false, liveTimer: null, liveVersion: -1, livePolling: false };
+state.assist = { mode: "manual", draft: null, replying: false };
 
 // Modelos que seguem instrução de sistema: fora o GPT-2 do AI Dungeon e os base
 // (a mesma regra do servidor, assistant.is_raw_model).
@@ -2560,12 +2562,13 @@ async function sendAssistantMessage(given) {
     showAssistantError(err.message);
     return;
   }
-  // A pergunta aparece já; a resposta chega ao vivo (startAssistantLive).
+  // A pergunta aparece já; a resposta chega ao vivo (creationLive).
   state.assist.draft = { ...draft, messages: [...(draft.messages || []), { id: "pending", role: "user", content: text }] };
   $("as-input").value = "";
   state.assist.replying = true;
   renderAssistant();
-  startAssistantLive(draft.id);
+  $("as-input").scrollIntoView({ block: "nearest" });
+  creationLive.start(draft.id);
   try {
     const out = await api("POST", `/api/assistant/drafts/${draft.id}/messages`, { text });
     state.assist.draft = out.draft;
@@ -2577,41 +2580,52 @@ async function sendAssistantMessage(given) {
     showAssistantError(err.message);
   } finally {
     state.assist.replying = false;
-    stopAssistantLive();
+    creationLive.stop();
     renderAssistant();
+    $("as-input").scrollIntoView({ block: "nearest" });
   }
 }
 
-function startAssistantLive(key) {
-  stopAssistantLive();
-  state.assist.liveVersion = -1;
-  const box = $("as-live");
-  box.textContent = "o assistente está pensando…";
-  box.hidden = false;
-  state.assist.liveTimer = setInterval(() => pollAssistantLive(key), ASSIST_LIVE_MS);
-}
-
-function stopAssistantLive() {
-  clearInterval(state.assist.liveTimer);
-  state.assist.liveTimer = null;
-  $("as-live").hidden = true;
-}
-
-async function pollAssistantLive(key) {
-  if (state.assist.livePolling) return;
-  state.assist.livePolling = true;
-  try {
-    const data = await api("GET", `/api/assistant-live?key=${encodeURIComponent(key)}&v=${state.assist.liveVersion}`);
-    if (!data.unchanged && state.assist.liveTimer) {
-      state.assist.liveVersion = data.version;
-      const box = $("as-live");
-      box.textContent = data.text || "o assistente está pensando…";
-      if (data.note) box.append(el("span", "as-note", ` (${data.note})`));
+// Resposta do assistente sendo escrita (GET /api/assistant-live), numa caixa da
+// página: a da criação (Com IA) e a do painel Assistente têm cada uma a sua.
+function assistantLivePoller(boxId, visible = () => true) {
+  const live = { timer: null, version: -1, polling: false };
+  async function poll(key) {
+    if (live.polling) return;
+    live.polling = true;
+    try {
+      const data = await api("GET", `/api/assistant-live?key=${encodeURIComponent(key)}&v=${live.version}`);
+      if (!data.unchanged && live.timer) {
+        live.version = data.version;
+        const box = $(boxId);
+        box.textContent = data.text || "o assistente está pensando…";
+        if (data.note) box.append(el("span", "as-note", ` (${data.note})`));
+        box.hidden = !visible();
+      }
+    } catch { /* a próxima consulta tenta de novo */ } finally {
+      live.polling = false;
     }
-  } catch { /* a próxima consulta tenta de novo */ } finally {
-    state.assist.livePolling = false;
   }
+  return {
+    start(key) {
+      this.stop();
+      live.version = -1;
+      const box = $(boxId);
+      box.textContent = "o assistente está pensando…";
+      box.hidden = false;
+      live.timer = setInterval(() => poll(key), ASSIST_LIVE_MS);
+    },
+    stop() {
+      clearInterval(live.timer);
+      live.timer = null;
+      $(boxId).hidden = true;
+    },
+  };
 }
+
+const creationLive = assistantLivePoller("as-live");
+// No painel, o texto ao vivo só aparece na aventura em que a pergunta foi feita.
+const panelLive = assistantLivePoller("ap-live", () => Boolean(state.story && state.story.id === state.ap.storyId));
 
 async function stopAssistantReply() {
   const draft = state.assist.draft;
@@ -2631,6 +2645,282 @@ async function resetAssistantConversation() {
     await api("DELETE", `/api/assistant/drafts/${draft.id}`);
   } catch { /* some do navegador de qualquer jeito */ }
   clearAssistantDraft();
+}
+
+// ---- assistente de aventura: ajustes durante o jogo (painel Assistente) ---------
+// Conversa em paralelo com o narrador: perguntar ao assistente não espera a
+// narração. Cada ajuste é uma proposta com o antes e o depois de cada campo; só
+// o Aplicar muda a aventura (e espera a narração terminar), e Desfazer volta.
+
+state.assistantConv = null; // conversa do assistente da aventura aberta (payload.assistant)
+state.ap = { replying: false, pending: null, storyId: null, signature: "" };
+
+const ASSIST_FIELD_LABELS = {
+  title: "Título", context: "Contexto permanente", memory: "Memória", opening: "Abertura",
+  "prompt.system_prompt": "Instrução do narrador", "inference.temperature": "Temperatura",
+  "inference.top_p": "top_p", "inference.repeat_penalty": "Penalidade de repetição",
+  "inference.num_predict": "Tamanho da resposta (tokens)", "generation.min_words": "Tamanho mínimo (palavras)",
+  "generation.player_agency": "Strict Player Agency",
+};
+const ASSIST_TEXT_FIELDS = ["title", "context", "memory", "opening", "prompt.system_prompt"];
+
+// Valor de agora de um campo da proposta, para ver se ela ficou desatualizada.
+function assistantFieldValue(story, field) {
+  if (!story) return undefined;
+  if (["title", "context", "memory", "opening"].includes(field)) return story[field];
+  const [section, key] = field.split(".");
+  return story.settings && story.settings[section] ? story.settings[section][key] : undefined;
+}
+
+// O que o cartão da proposta mostra: o status e o que dá para fazer agora.
+function proposalView(item, story, applied, locked) {
+  const proposal = item.proposal || {};
+  const changes = proposal.changes || [];
+  const status = item.status || "nova";
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const stale = status === "nova" && changes.some((c) => !same(assistantFieldValue(story, c.field), c.before));
+  const entry = (applied || []).find((e) => e.id === item.apply_id);
+  const undoable = status === "aplicada" && entry && !entry.undone
+    && entry.changes.every((c) => same(assistantFieldValue(story, c.field), c.after));
+  let note = "";
+  if (stale) note = "A aventura mudou depois desta proposta. Peça de novo para o assistente olhar a versão de agora.";
+  else if (status === "nova" && locked) note = "Aplicar fica liberado quando a narração terminar.";
+  else if (status === "aplicada" && !undoable) note = "Aplicado.";
+  else if (status === "aplicada") note = "Aplicado. Vale a partir da próxima jogada.";
+  else if (status === "descartada") note = "Descartada.";
+  else if (status === "desfeita") note = "Desfeito: os campos voltaram ao que eram.";
+  else if (status === "desatualizada") note = "Desatualizada: a aventura mudou antes de aplicar.";
+  return {
+    status, stale, note,
+    canApply: status === "nova" && !stale && !locked,
+    canDiscard: status === "nova",
+    canUndo: Boolean(undoable) && !locked,
+    showUndo: Boolean(undoable),
+    applyId: entry ? entry.id : null,
+  };
+}
+
+function formatAssistantValue(field, value) {
+  if (value === null || value === undefined || value === "") return "(vazio)";
+  if (field === "generation.player_agency") return { off: "desligado", cut: "cortar a frase", retry: "gerar de novo" }[value] || value;
+  return String(value);
+}
+
+function proposalCard(item) {
+  const story = state.story;
+  const conv = state.assistantConv || {};
+  const view = proposalView(item, story, conv.applied, state.busy || state.remoteBusy);
+  const card = el("div", `ap-proposal ${view.status}${view.stale ? " stale" : ""}`);
+  for (const change of item.proposal.changes) {
+    const box = el("div", "ap-change");
+    box.append(el("strong", "ap-field", ASSIST_FIELD_LABELS[change.field] || change.field));
+    if (change.reason) box.append(el("p", "ap-reason", change.reason));
+    if (ASSIST_TEXT_FIELDS.includes(change.field)) {
+      box.append(el("span", "ap-label", "antes"), el("div", "ap-before", formatAssistantValue(change.field, change.before)),
+        el("span", "ap-label", "depois"), el("div", "ap-after", formatAssistantValue(change.field, change.after)));
+    } else {
+      box.append(el("p", "ap-inline", `${formatAssistantValue(change.field, change.before)} → ${formatAssistantValue(change.field, change.after)}`));
+    }
+    card.append(box);
+  }
+  const actions = el("div", "ap-actions");
+  if (view.canDiscard) {
+    const apply = el("button", "primary", "Aplicar");
+    apply.type = "button";
+    apply.disabled = !view.canApply;
+    apply.dataset.apApply = item.id;
+    const discard = el("button", "", "Descartar");
+    discard.type = "button";
+    discard.dataset.apDiscard = item.id;
+    actions.append(apply, discard);
+  }
+  if (view.showUndo) {
+    const undo = el("button", "", "Desfazer ajuste");
+    undo.type = "button";
+    undo.disabled = !view.canUndo;
+    undo.dataset.apUndo = view.applyId;
+    actions.append(undo);
+  }
+  if (view.note) actions.append(el("span", "ap-note muted small", view.note));
+  card.append(actions);
+  return card;
+}
+
+function fillPanelModels() {
+  const story = state.story;
+  const select = $("ap-model");
+  const narrator = story ? { backend: story.backend, model: story.model } : null;
+  const options = assistantModelOptions(state.backends, narrator);
+  const conv = state.assistantConv;
+  const wanted = conv ? `${conv.backend}|${conv.model}` : select.value || localStorage.getItem(ASSIST_MODEL_KEY);
+  fillOptions(select, options.length ? options.map((o) => [o.value, o.label]) : [["", "nenhum modelo de chat disponível", true]]);
+  if (wanted && options.some((o) => o.value === wanted)) select.value = wanted;
+  updatePanelHint();
+}
+
+function panelChoice() {
+  const value = $("ap-model").value;
+  if (!value) return null;
+  const [backend, ...rest] = value.split("|");
+  return { backend, model: rest.join("|") };
+}
+
+function updatePanelHint() {
+  const story = state.story;
+  const hint = assistantModelHint(panelChoice(), story ? { backend: story.backend, model: story.model } : null);
+  $("ap-model-hint").textContent = hint;
+  $("ap-model-hint").hidden = !hint;
+}
+
+function renderAssistantPanel() {
+  state.ap.signature = assistantPanelSignature();
+  const has = Boolean(state.story && state.story.id);
+  $("ap-empty").hidden = has;
+  $("ap-body").hidden = !has;
+  if (!has) return;
+  const here = state.ap.storyId === state.story.id; // a resposta em andamento é desta aventura?
+  const replyingHere = state.ap.replying && here;
+  const chat = $("ap-chat");
+  chat.querySelectorAll(".as-msg, .ap-proposal").forEach((n) => n.remove());
+  const messages = (state.assistantConv && state.assistantConv.messages) || [];
+  // A pergunta já gravada no servidor (a sincronização trouxe) não aparece duas vezes.
+  const last = messages[messages.length - 1];
+  const pending = replyingHere && state.ap.pending
+    && !(last && last.role === "user" && last.content === state.ap.pending.content) ? state.ap.pending : null;
+  const shown = pending ? [...messages, pending] : messages;
+  chat.querySelector(".as-intro").hidden = shown.length > 0;
+  for (const m of shown) {
+    if (m.role !== "user" && m.role !== "assistant") continue;
+    chat.append(el("div", `as-msg ${m.role}`, m.content));
+    if (m.proposal && m.proposal.tipo === "ajuste") chat.append(proposalCard(m));
+  }
+  // Outra aventura aberta com o painel à vista: o seletor mostra o modelo da conversa dela.
+  const conv = state.assistantConv;
+  if (conv && !replyingHere) {
+    const value = `${conv.backend}|${conv.model}`;
+    if ([...$("ap-model").options].some((o) => o.value === value) && $("ap-model").value !== value) {
+      $("ap-model").value = value;
+      updatePanelHint();
+    }
+  }
+  const send = $("ap-send");
+  send.textContent = replyingHere ? "Parar" : "Enviar";
+  send.classList.toggle("stop", replyingHere);
+  // Uma resposta por vez nesta página: com o assistente ocupado em outra aventura, espera.
+  send.disabled = state.ap.replying && !here;
+  send.title = send.disabled ? "O assistente ainda está respondendo em outra aventura." : "";
+  $("ap-input").disabled = replyingHere;
+  $("ap-model").disabled = replyingHere;
+  if (!replyingHere) $("ap-live").hidden = true;
+}
+
+// O painel é a área que rola: depois de uma pergunta ou resposta, mostra o fim.
+function scrollAssistantPanel() {
+  if ($("assistant-panel").hidden) return;
+  const panel = $("left-panel");
+  panel.scrollTop = panel.scrollHeight;
+}
+
+// A trava de geração mudou (desta página ou de outro aparelho): os botões Aplicar
+// e Desfazer acompanham. Chamado por renderSyncStatus.
+function refreshAssistantLocks() {
+  if ($("assistant-panel").hidden || !state.story) return;
+  // renderSyncStatus roda a cada consulta (2 s): redesenhar sempre engoliria cliques.
+  if (assistantPanelSignature() !== state.ap.signature) renderAssistantPanel();
+}
+
+function assistantPanelSignature() {
+  return JSON.stringify([state.story && state.story.id, Boolean(state.busy || state.remoteBusy), state.ap.replying]);
+}
+
+function showPanelError(text) {
+  $("ap-error").textContent = text || "";
+  $("ap-error").hidden = !text;
+}
+
+async function sendPanelMessage(given) {
+  const story = state.story;
+  const text = (given !== undefined ? given : $("ap-input").value).trim();
+  if (!text || state.ap.replying || !story || !story.id) return;
+  const choice = panelChoice();
+  if (!choice) {
+    showPanelError("Escolha o modelo do assistente.");
+    return;
+  }
+  localStorage.setItem(ASSIST_MODEL_KEY, $("ap-model").value);
+  showPanelError("");
+  const conv = state.assistantConv;
+  try {
+    if (conv && (conv.backend !== choice.backend || conv.model !== choice.model)) {
+      state.assistantConv = (await api("PUT", `/api/stories/${story.id}/assistant/model`, choice)).assistant;
+    }
+  } catch (err) {
+    showPanelError(err.message);
+    return;
+  }
+  state.ap.pending = { id: "pending", role: "user", content: text };
+  state.ap.replying = true;
+  state.ap.storyId = story.id;
+  $("ap-input").value = "";
+  renderAssistantPanel();
+  scrollAssistantPanel();
+  panelLive.start(story.id);
+  try {
+    const body = state.assistantConv ? { text } : { text, ...choice };
+    const out = await api("POST", `/api/stories/${story.id}/assistant/messages`, body);
+    if (state.story && state.story.id === story.id) state.assistantConv = out.assistant;
+  } catch (err) {
+    $("ap-input").value = text;
+    showPanelError(err.message);
+  } finally {
+    state.ap.pending = null;
+    state.ap.replying = false;
+    panelLive.stop();
+    renderAssistantPanel();
+    scrollAssistantPanel();
+  }
+}
+
+async function stopPanelReply() {
+  if (!state.ap.replying || !state.story) return;
+  try {
+    await api("POST", "/api/assistant/stop", { key: state.story.id });
+  } catch (err) {
+    showPanelError(err.message);
+  }
+}
+
+// Aplicar e Desfazer devolvem a aventura inteira (como Configurações): a tela e
+// o contexto se atualizam, e a próxima jogada já usa o que mudou.
+async function assistantStoryAction(path, body, okMessage) {
+  const story = state.story;
+  if (!story || !story.id || state.busy || state.remoteBusy) return;
+  showPanelError("");
+  try {
+    const data = await api("POST", `/api/stories/${story.id}/assistant/${path}`, body);
+    applyPayload(data);
+    showNotice(data.error || okMessage, data.error ? "warn" : "info");
+  } catch (err) {
+    showPanelError(err.message);
+    if (err.status === 409) {
+      // o status da proposta pode ter mudado no servidor (desatualizada)
+      try {
+        state.assistantConv = (await api("GET", `/api/stories/${story.id}/assistant`)).assistant;
+      } catch { /* fica como estava */ }
+    }
+  }
+  renderAssistantPanel();
+}
+
+async function discardProposal(messageId) {
+  const story = state.story;
+  if (!story || !story.id) return;
+  try {
+    state.assistantConv = (await api("POST", `/api/stories/${story.id}/assistant/discard`, { message_id: messageId })).assistant;
+  } catch (err) {
+    showPanelError(err.message);
+  }
+  renderAssistantPanel();
 }
 
 // ---- depuração --------------------------------------------------------------
@@ -2797,11 +3087,11 @@ async function showPreview() {
 // formulário, o painel volta ao conteúdo padrão (Raciocínio / Contexto).
 
 const PANELS = {
-  left: { el: "left-panel", home: "reasoning-panel", views: ["reasoning-panel", "new-dialog", "load-dialog"] },
+  left: { el: "left-panel", home: "reasoning-panel", views: ["reasoning-panel", "assistant-panel", "new-dialog", "load-dialog"] },
   right: { el: "right-panel", home: "context-panel", views: ["context-panel", "debug", "memory-dialog", "models-dialog", "edit-dialog", "remote-panel"] },
 };
 const VIEW_BUTTONS = {
-  "reasoning-panel": "btn-reasoning", "new-dialog": "btn-new", "load-dialog": "btn-load",
+  "reasoning-panel": "btn-reasoning", "assistant-panel": "btn-assistant", "new-dialog": "btn-new", "load-dialog": "btn-load",
   "context-panel": "btn-context", "debug": "btn-debug", "memory-dialog": "btn-memory", "models-dialog": "btn-models",
   "remote-panel": "btn-remote",
 };
@@ -2875,6 +3165,9 @@ function showView(view, { open = true } = {}) {
     refreshContext();
   } else if (view === "remote-panel") {
     refreshRemote(); // o endereço do PC na rede pode ter mudado
+  } else if (view === "assistant-panel") {
+    fillPanelModels();
+    renderAssistantPanel();
   }
 }
 
@@ -3559,6 +3852,7 @@ function renderSyncStatus() {
   }
   $("sync-status").textContent = text;
   $("sync-status").hidden = !text;
+  refreshAssistantLocks(); // Aplicar e Desfazer esperam a narração (desta página ou de outro aparelho)
 }
 
 // Outro aparelho começou (ou terminou) uma operação nesta aventura. Enquanto dura,
@@ -3682,6 +3976,16 @@ async function applySync(data, id) {
       return; // sem resposta: a próxima consulta tenta de novo
     }
     if (state.busy || !state.story || state.story.id !== id) return; // o jogador agiu ou trocou de aventura no meio
+    if (JSON.stringify(fresh.story) === JSON.stringify(state.story)) {
+      // Só a conversa do assistente mudou (ela tem arquivo próprio, mas sobe a mesma
+      // revisão): atualiza o painel dele, sem redesenhar a história e sem avisar que
+      // "a aventura mudou em outro aparelho" a quem está com a Memória aberta.
+      state.syncRev = fresh.rev ?? null;
+      state.assistantConv = fresh.assistant || null;
+      renderAssistantPanel();
+      if (state.remoteBusy) setRemoteBusy(false);
+      return;
+    }
     state.remoteBusy = false; // antes de redesenhar: a prévia ao vivo dá lugar ao texto final
     applyRemoteStory(fresh);
     restoreInput();
@@ -3702,8 +4006,10 @@ function applyRemoteStory(data) {
   state.story = data.story;
   state.display = data.display || null;
   state.syncRev = data.rev ?? null;
+  state.assistantConv = data.assistant || null; // a conversa também acompanha os outros aparelhos
   if (state.story.settings) $("raw-baseline").checked = Boolean(state.story.settings.generation.raw_baseline);
   renderStory();
+  renderAssistantPanel();
   if (!state.lastReport) renderDebug(null); // sem geração feita aqui, a Depuração mostra o último turno salvo
   if (!settingsInUse()) fillSettings();
   if (!quickbarInUse()) fillQuickbar();
@@ -4074,6 +4380,24 @@ function bind() {
   newForm.elements.system_prompt.addEventListener("input", () => {
     newForm.elements.system_prompt_changed.value = "1";
     $("nm-system-actions").hidden = false;
+  });
+  // Painel Assistente (ajustes durante o jogo)
+  $("btn-assistant").addEventListener("click", () => toggleView("assistant-panel"));
+  $("ap-model").addEventListener("change", updatePanelHint);
+  $("ap-send").addEventListener("click", () => (state.ap.replying ? stopPanelReply() : sendPanelMessage()));
+  $("ap-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendPanelMessage();
+    }
+  });
+  document.querySelectorAll("[data-ap-chip]").forEach((b) => b.addEventListener("click", () => sendPanelMessage(b.dataset.apChip)));
+  $("ap-chat").addEventListener("click", (e) => {
+    const button = e.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.dataset.apApply) assistantStoryAction("apply", { message_id: button.dataset.apApply }, "Ajuste aplicado. Vale a partir da próxima jogada.");
+    else if (button.dataset.apUndo) assistantStoryAction("undo", { apply_id: button.dataset.apUndo }, "Ajuste desfeito.");
+    else if (button.dataset.apDiscard) discardProposal(button.dataset.apDiscard);
   });
   // Nova aventura → Com IA (assistente de aventura)
   document.querySelectorAll("[data-new-mode]").forEach((b) => b.addEventListener("click", () => setNewMode(b.dataset.newMode)));

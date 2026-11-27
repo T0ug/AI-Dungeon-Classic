@@ -138,3 +138,94 @@ def test_wiring_of_the_creation_flow():
     send = function("sendAssistantMessage")
     assert '"/api/assistant/drafts"' in send and "/messages`" in send and "fillFormFromProposal(out.message.proposal)" in send
     assert re.search(r"localStorage\.setItem\(ASSIST_DRAFT_KEY", send)
+
+
+# -- etapa 3: painel Assistente durante o jogo ----------------------------------------------
+
+PANEL_STATES = """
+const story = (memory, temperature) => ({ memory, settings: { inference: { temperature } } });
+const item = (status, extra = {}) => ({ id: 'm1', status, proposal: { tipo: 'ajuste', changes: [
+  { field: 'memory', before: '', after: 'You fear the dark.' },
+  { field: 'inference.temperature', before: 0.7, after: 0.95 },
+] }, ...extra });
+const applied = [{ id: 'a1', message_id: 'm1', changes: [
+  { field: 'memory', before: '', after: 'You fear the dark.' },
+  { field: 'inference.temperature', before: 0.7, after: 0.95 },
+] }];
+const pick = (v) => ({ canApply: v.canApply, canDiscard: v.canDiscard, canUndo: v.canUndo, showUndo: v.showUndo,
+  stale: v.stale, note: v.note });
+"""
+
+
+@needs_node
+def test_proposal_card_states():
+    out = run_js(["assistantFieldValue", "proposalView"], PANEL_STATES, """
+const before = story('', 0.7);
+const after = story('You fear the dark.', 0.95);
+console.log(JSON.stringify({
+  fresh: pick(proposalView(item('nova'), before, [], false)),
+  generating: pick(proposalView(item('nova'), before, [], true)),
+  edited: pick(proposalView(item('nova'), story('Edited.', 0.7), [], false)),
+  applied: pick(proposalView(item('aplicada', { apply_id: 'a1' }), after, applied, false)),
+  appliedLocked: pick(proposalView(item('aplicada', { apply_id: 'a1' }), after, applied, true)),
+  appliedThenEdited: pick(proposalView(item('aplicada', { apply_id: 'a1' }), story('Hand edit.', 0.95), applied, false)),
+  undone: pick(proposalView(item('desfeita', { apply_id: 'a1' }), before, [{ ...applied[0], undone: 'x' }], false)),
+  discarded: pick(proposalView(item('descartada'), before, [], false)),
+}));
+""")
+    assert out["fresh"] == {"canApply": True, "canDiscard": True, "canUndo": False, "showUndo": False, "stale": False,
+                            "note": ""}
+    assert out["generating"]["canApply"] is False and "quando a narração terminar" in out["generating"]["note"]
+    assert out["edited"]["stale"] is True and out["edited"]["canApply"] is False  # o campo mudou depois da proposta
+    assert "Peça de novo" in out["edited"]["note"]
+    assert out["applied"]["showUndo"] and out["applied"]["canUndo"] and "próxima jogada" in out["applied"]["note"]
+    assert out["appliedLocked"]["showUndo"] and out["appliedLocked"]["canUndo"] is False
+    # editado à mão depois de aplicar: o Desfazer some (apagaria a edição)
+    assert out["appliedThenEdited"]["showUndo"] is False and out["appliedThenEdited"]["note"] == "Aplicado."
+    assert out["undone"]["note"].startswith("Desfeito") and not out["undone"]["canApply"]
+    assert out["discarded"]["note"] == "Descartada." and not out["discarded"]["canDiscard"]
+
+
+@needs_node
+def test_values_are_shown_in_words():
+    out = run_js(["formatAssistantValue"], "", """
+console.log(JSON.stringify([formatAssistantValue('generation.player_agency', 'retry'),
+  formatAssistantValue('memory', ''), formatAssistantValue('inference.temperature', 0.95)]));
+""")
+    assert out == ["gerar de novo", "(vazio)", "0.95"]
+
+
+@needs_node
+def test_panel_redraws_only_when_the_lock_or_the_story_changes():
+    out = run_js(["assistantPanelSignature", "refreshAssistantLocks"], """
+const nodes = { 'assistant-panel': { hidden: false } };
+const $ = (id) => nodes[id];
+const state = { story: { id: 'a' }, busy: false, remoteBusy: false, ap: { replying: false, signature: '' } };
+let renders = 0;
+function renderAssistantPanel() { renders += 1; state.ap.signature = assistantPanelSignature(); }
+""", """
+refreshAssistantLocks(); refreshAssistantLocks(); refreshAssistantLocks();  // consultas de sincronização
+const idle = renders;
+state.remoteBusy = true; refreshAssistantLocks(); refreshAssistantLocks();
+const locked = renders;
+state.story = { id: 'b' }; refreshAssistantLocks();
+nodes['assistant-panel'].hidden = true; state.busy = true; refreshAssistantLocks();
+console.log(JSON.stringify({ idle, locked, switched: renders }));
+""")
+    assert out == {"idle": 1, "locked": 2, "switched": 3}
+
+
+def test_assistant_panel_is_wired():
+    for needle in ('id="btn-assistant"', 'data-menu="btn-assistant"', 'id="assistant-panel"', 'id="ap-model"',
+                   'id="ap-chat"', 'id="ap-live"', 'id="ap-input"', 'id="ap-send"', 'data-ap-chip=', 'id="ap-empty"'):
+        assert needle in HTML, needle
+    assert '"assistant-panel"' in SOURCE[SOURCE.index("const PANELS = {"):SOURCE.index("const narrowScreen")]
+    assert "refreshAssistantLocks();" in function("renderSyncStatus")
+    assert "state.assistantConv = data.assistant || null;" in function("applyPayload")
+    assert "state.assistantConv = data.assistant || null;" in function("applyRemoteStory")
+    sync = function("applySync")
+    assert "JSON.stringify(fresh.story) === JSON.stringify(state.story)" in sync
+    send = function("sendPanelMessage")
+    assert "/assistant/model`" in send and "/assistant/messages`" in send and "panelLive.start(story.id)" in send
+    action = function("assistantStoryAction")
+    assert "state.busy || state.remoteBusy" in action and "applyPayload(data)" in action

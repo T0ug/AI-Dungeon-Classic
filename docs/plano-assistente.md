@@ -43,13 +43,13 @@ Dois usos:
 | 0. Preparação (instrução do narrador no formulário, aplicar campos reaproveitável) | **Concluída** |
 | 1. Núcleo no servidor (prompts, protocolo, validação, conversa salva, rotas) | **Concluída** |
 | 2. Criação com IA (Nova aventura → Com IA) | **Concluída** |
-| 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | A fazer |
+| 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | **Concluída** |
 | 4. Qualidade das conversas com modelos reais | A fazer |
 | 5. Revisão e verificação (navegador e celular) | A fazer |
 | 6. README, versão 0.8.0 e instalador | A fazer |
 
 Ponto de partida: release 0.7.1 (`main`), 476 testes. Trabalho no branch **`assistente`**.
-Suíte no fim da etapa 0: **484 passed**; etapa 1: **506**; etapa 2: **512 passed**.
+Suíte no fim da etapa 0: **484 passed**; etapa 1: **506**; etapa 2: **512**; etapa 3: **516 passed**.
 
 ## Regras do projeto
 
@@ -385,7 +385,62 @@ sem `OLLAMA_NUM_PARALLEL`, um pedido espera o outro. O plano:
   preenchimento do formulário com a proposta final.
 - Testes no Node (funções do `app.js` com DOM falso) e no navegador com backend falso.
 
-## Etapa 3: assistente durante o jogo (a fazer)
+## Etapa 3: assistente durante o jogo (concluída)
+
+### O que foi feito (27/11/2026)
+
+- `index.html`: botão **Assistente** no topo (e no Menu do celular) e a vista
+  `#assistant-panel` no painel esquerdo: seletor do modelo (`#ap-model`), aviso de dois
+  modelos locais, conversa (`#ap-chat`), quatro atalhos (Mais sombrio, Respostas mais
+  curtas, Mais diálogos, Atualizar a memória), resposta ao vivo (`#ap-live`) e caixa de
+  texto com Enviar/Parar. Sem aventura aberta, só um aviso (`#ap-empty`).
+- `app.js` (seção "assistente de aventura: ajustes durante o jogo"):
+  - cada proposta vira um cartão (`proposalCard`, `proposalView`): campo, motivo, antes
+    e depois (textos em caixas com rolagem, números como "0.7 → 0.9"), **Aplicar** e
+    **Descartar**; aplicada, **Desfazer ajuste** enquanto os campos ainda estiverem com o
+    valor aplicado (editados à mão depois, o Desfazer some para não apagar a edição);
+    proposta feita antes de o campo mudar aparece como desatualizada, sem Aplicar;
+  - Aplicar e Desfazer ficam travados durante a narração (desta página ou de outro
+    aparelho) e liberam sozinhos: `renderSyncStatus` chama `refreshAssistantLocks`, que
+    só redesenha quando a trava, a aventura ou a resposta mudam
+    (`assistantPanelSignature`; a sincronização roda a cada 2 s e redesenhar sempre
+    engoliria cliques);
+  - `sendPanelMessage` (o modelo vai junto na primeira mensagem; troca de modelo pelo
+    `PUT .../assistant/model`), `assistantStoryAction` (Aplicar e Desfazer devolvem a
+    aventura inteira, aplicada com `applyPayload`), `discardProposal`;
+  - o texto ao vivo foi para uma função comum (`assistantLivePoller`), usada pela
+    criação (`creationLive`) e pelo painel (`panelLive`, que só mostra o texto na
+    aventura em que a pergunta foi feita).
+- Sincronização entre aparelhos: `applyPayload` e `applyRemoteStory` guardam a conversa
+  (`state.assistantConv`). Gravar a conversa sobe a revisão da aventura; quando a
+  aventura buscada é igual à da tela (`applySync` compara), só o painel do assistente é
+  atualizado: sem redesenhar a história e sem o aviso "a aventura mudou em outro
+  aparelho" a quem está com a Memória aberta. A pergunta já gravada no servidor não
+  aparece duas vezes enquanto a resposta chega.
+- `style.css`: cartões de proposta, antes/depois, ações; o painel segue as folhas do
+  celular.
+- Testes: `tests/test_assistant_ui.py` (+4: estados do cartão, valores em palavras,
+  redesenho só quando a trava muda, ligações), `test_multi_device.py` (caso "só a
+  conversa mudou"; o caso "mudança simples" passou a mudar a aventura de fato) e o menu
+  em `test_phone_layout.py`.
+- Conferido no navegador com PC (1920×1030) e celular (390×844, porta remota) e um
+  assistente falso que propõe memória, temperatura e instrução: a resposta chegou ao
+  vivo **com a narração em andamento**; Aplicar travado com aviso e liberado quando a
+  narração terminou; Aplicar mudou os três campos e o painel Contexto; o celular viu a
+  conversa e o Desfazer; com a Memória aberta no PC, uma mensagem nova do celular não
+  gerou aviso; o Desfazer pelo celular voltou os campos no PC (aí, sim, com o aviso da
+  Memória) e marcou como desatualizada a proposta feita sobre o valor desfeito;
+  Descartar tirou o Aplicar. Servidor sem erros.
+
+### Pendências conhecidas da etapa 3
+
+- Uma resposta do assistente por vez nesta página: perguntando numa aventura e trocando
+  para outra, o Enviar espera a primeira terminar.
+- O texto ao vivo de uma resposta pedida por outro aparelho não aparece aqui; a resposta
+  aparece inteira quando ela é gravada.
+- Nenhuma conversa com modelo de verdade ainda (etapa 4).
+
+### O plano original da etapa 3
 
 - Vista Assistente, atalhos, cartões de proposta, Aplicar/Descartar/Desfazer, travas
   durante a narração, propostas desatualizadas, sincronização entre aparelhos, folha no

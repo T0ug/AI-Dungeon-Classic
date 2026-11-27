@@ -660,6 +660,7 @@ function showNotice(text) { calls.push('notice ' + text); state.waitNotice = fal
 function applyRemoteStory(data) { calls.push('apply ' + data.rev); state.syncRev = data.rev; }
 async function storyGone(id) { calls.push('gone ' + id); }
 function showOtherStory(other) { state.otherStory = other; }
+function renderAssistantPanel() { calls.push('assistantPanel'); }
 const fresh = (over) => ({ story: { id: 'a', turns: [] }, busy: false, remoteBusy: false, busyElsewhere: false,
   syncRev: 5, syncSeq: 10, syncSeqBase: 10, otherStory: null, otherDismissed: null, ...over });
 let state = fresh();
@@ -701,8 +702,14 @@ out.namelessFlag = state.busyElsewhere;
 
 // mudança simples (o outro aparelho editou, desfez...): busca e aplica
 state = fresh();
-reply = { story: { id: 'a', turns: [] }, rev: 7 };
+reply = { story: { id: 'a', turns: [{ id: 't2' }] }, rev: 7 };
 out.changed = await step(sync({ rev: 7, seq: 12 }));
+
+// só a conversa do assistente mudou: atualiza o painel dele, sem redesenhar nem avisar
+state = fresh();
+reply = { story: { id: 'a', turns: [] }, rev: 8, assistant: { messages: [{ role: 'user', content: 'oi' }] } };
+out.assistantOnly = await step(sync({ rev: 8, seq: 13 }));
+out.assistantOnlyState = { rev: state.syncRev, messages: state.assistantConv.messages.length };
 
 // o jogador agiu nesta página enquanto a aventura era buscada: a resposta da jogada dele é que vale
 state = fresh();
@@ -739,6 +746,8 @@ console.log(JSON.stringify(out));
     assert out["elsewhere"] == [] and out["elsewhereFlag"] is True
     assert out["nameless"] == [] and out["namelessFlag"] is False
     assert out["changed"] == ["GET /api/stories/a", "apply 7"]
+    assert out["assistantOnly"] == ["GET /api/stories/a", "assistantPanel"]
+    assert out["assistantOnlyState"] == {"rev": 8, "messages": 1}
     assert out["actedMeanwhile"] == ["GET /api/stories/a"] and out["switchedMeanwhile"] == ["GET /api/stories/a"]
     assert out["deleted"] == ["GET /api/stories/a", "gone a"]
     assert out["offline"] == ["GET /api/stories/a"] and out["offlineRev"] == 5  # tenta de novo na próxima consulta
@@ -1233,6 +1242,7 @@ function refreshContext() { log.push('context'); }
 function setBusy(busy) { log.push('busy ' + busy); }
 function scrollToEnd(force) { log.push('scrollToEnd ' + Boolean(force)); }
 function noteNewText() { log.push('newText'); }
+function renderAssistantPanel() {}
 function formStale(view, text) { lines[view] = { hidden: !text, textContent: text }; }
 const notices = [];
 function showNotice(text, kind) { notices.push([kind, text]); }

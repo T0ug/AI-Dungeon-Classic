@@ -26,6 +26,7 @@
       <button type="button" id="btn-models" title="Modelos do Ollama, provedores de API e tradutores">Modelos</button>
       <button type="button" id="btn-remote" class="pc-only" aria-pressed="false" aria-controls="remote-panel" title="Jogar pelo celular ou por outro aparelho da mesma rede Wi-Fi">Remoto</button>
       <button type="button" id="btn-new">Nova aventura</button>
+      <button type="button" id="btn-assistant" aria-pressed="false" aria-controls="assistant-panel" title="Peça ao assistente de aventura para ajustar o narrador, a memória ou o contexto, em paralelo com a narração">Assistente</button>
       <button type="button" id="btn-reasoning" aria-pressed="false" aria-controls="reasoning-panel" title="O raciocínio do modelo em tempo real, antes da narração. Não entra no contexto">Raciocínio</button>
       <button type="button" id="btn-context" aria-pressed="false" aria-controls="context-panel" title="O que o modelo recebe agora, trecho a trecho, e quanto do contexto está ocupado">Contexto</button>
       <button type="button" id="btn-debug" aria-pressed="false" aria-controls="debug">Depuração</button>
@@ -45,6 +46,7 @@
       <button type="button" data-menu="btn-load">Carregar</button>
       <button type="button" data-menu="btn-memory">Memória</button>
       <button type="button" data-menu="options">Opções</button>
+      <button type="button" data-menu="btn-assistant">Assistente</button>
       <button type="button" data-menu="btn-reasoning">Raciocínio</button>
       <button type="button" data-menu="btn-context">Contexto</button>
       <button type="button" data-menu="btn-models">Modelos</button>
@@ -79,6 +81,37 @@
         <label class="rs-view">Mostrar <select id="rs-view"></select></label>
         <p id="rs-status" class="rs-status"></p>
         <div id="rs-body" class="rs-body"></div>
+      </section>
+
+      <!-- Assistente de aventura durante o jogo (docs/plano-assistente.md, etapa 3): conversa
+           em paralelo com a narração; cada ajuste é uma proposta com antes/depois e Aplicar. -->
+      <section id="assistant-panel" class="panel-view debug assistant-panel" hidden aria-label="Assistente de aventura">
+        <div class="debug-head">
+          <strong class="panel-title">Assistente de aventura</strong>
+          <button type="button" class="icon panel-close" id="btn-assistant-close" aria-label="Fechar assistente">×</button>
+        </div>
+        <p id="ap-empty" class="muted small" hidden>Abra ou comece uma aventura para conversar com o assistente.</p>
+        <div id="ap-body">
+          <label class="ap-model">Modelo do assistente
+            <select id="ap-model"></select>
+          </label>
+          <p id="ap-model-hint" class="muted small" hidden></p>
+          <div id="ap-chat" class="as-chat ap-chat" aria-live="polite">
+            <p class="as-intro muted">Peça o que quiser mudar na narração: o tom do narrador, o tamanho das respostas, um fato para ele lembrar, menos decisões pelo seu personagem. O assistente olha o que o narrador recebe agora e propõe a mudança; nada muda sem você clicar em Aplicar.</p>
+          </div>
+          <div class="as-chips ap-chips">
+            <button type="button" class="small-btn" data-ap-chip="Deixe o narrador mais sombrio e sério.">Mais sombrio</button>
+            <button type="button" class="small-btn" data-ap-chip="Quero respostas mais curtas.">Respostas mais curtas</button>
+            <button type="button" class="small-btn" data-ap-chip="Quero mais falas dos outros personagens.">Mais diálogos</button>
+            <button type="button" class="small-btn" data-ap-chip="Atualize a memória com o que aconteceu de importante até agora.">Atualizar a memória</button>
+          </div>
+          <div id="ap-live" class="as-msg assistant as-live" hidden></div>
+          <p id="ap-error" class="form-error" hidden></p>
+          <div class="as-input">
+            <textarea id="ap-input" rows="2" maxlength="4000" placeholder="Peça um ajuste ao assistente…" enterkeyhint="send"></textarea>
+            <button type="button" class="primary" id="ap-send">Enviar</button>
+          </div>
+        </div>
       </section>
 
       <dialog id="new-dialog">

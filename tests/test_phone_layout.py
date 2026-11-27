@@ -79,8 +79,8 @@ def test_input_and_menu_markup():
     assert 'id="btn-menu" class="phone-only"' in HTML
     # cada item do menu clica num botão do topo que existe (ou abre a folha Opções)
     targets = re.findall(r'data-menu="([^"]+)"', HTML)
-    assert set(targets) == {"btn-new", "btn-load", "btn-memory", "options", "btn-reasoning", "btn-context",
-                            "btn-models", "btn-debug", "btn-remote"}
+    assert set(targets) == {"btn-new", "btn-load", "btn-memory", "options", "btn-assistant", "btn-reasoning",
+                            "btn-context", "btn-models", "btn-debug", "btn-remote"}
     for target in targets:
         if target != "options":
             assert f'id="{target}"' in HTML, target

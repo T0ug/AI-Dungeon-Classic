@@ -399,7 +399,47 @@ dialog label.check input { margin-top: 0.15rem; }
   color: var(--text-strong);
   resize: vertical;
 }
-#as-send.stop { border-color: var(--error); color: var(--error); }
+#as-send.stop, #ap-send.stop { border-color: var(--error); color: var(--error); }
+
+/* ---- painel Assistente (ajustes durante o jogo) ---- */
+.assistant-panel { user-select: text; -webkit-user-select: text; }
+.ap-model { display: flex; flex-direction: column; gap: 0.3rem; color: var(--muted); margin: 0 0 0.4rem; }
+#ap-model {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0.35rem 0.45rem;
+  color: var(--text-strong);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+.ap-chips { margin: 0.2rem 0 0.8rem; }
+/* Proposta: cada campo com o antes e o depois, e o motivo. */
+.ap-proposal { align-self: stretch; border: 1px solid var(--accent-dim); border-radius: 4px; padding: 0.55rem 0.7rem; background: var(--bg); }
+.ap-proposal.aplicada { border-color: var(--ok); }
+.ap-proposal.descartada, .ap-proposal.desfeita, .ap-proposal.desatualizada, .ap-proposal.stale { border-color: var(--line); }
+.ap-change { margin: 0 0 0.7rem; }
+.ap-field { display: block; color: var(--accent); font-weight: normal; margin-bottom: 0.2rem; }
+.ap-reason { margin: 0 0 0.35rem; color: var(--muted); }
+.ap-label { display: block; color: var(--muted); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; margin: 0.3rem 0 0.15rem; }
+.ap-before, .ap-after {
+  max-height: 12rem;
+  overflow-y: auto;
+  padding: 0.3rem 0.5rem;
+  border-left: 2px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--serif);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.ap-before { color: var(--muted); }
+.ap-after { border-left-color: var(--accent-dim); color: var(--text-strong); }
+.ap-inline { margin: 0; color: var(--text-strong); }
+.ap-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.3rem; }
+.ap-note { flex-basis: 100%; }
 .as-actions { margin: 0.5rem 0 0; }
 .nm-from-ai { margin: 0 0 0.9rem; }
 @container (max-width: 25rem) {
