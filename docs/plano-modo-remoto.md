@@ -26,11 +26,11 @@ página web já é a interface, então bastam quatro partes:
 | 1. Rede, pareamento e segurança | **Concluída e testada** |
 | 2. Sincronização entre aparelhos | **Concluída e conferida no navegador** |
 | 3. Layout de celular | **Concluída e conferida no navegador** (falta celular de verdade, etapa 5) |
-| 4. Revisão adversarial e correções | A fazer |
+| 4. Revisão e correções | **Concluída** (revisão enxuta, depois da 5) |
 | 5. Verificação no navegador e num celular de verdade | **Concluída** (navegador e celular de verdade; feita antes da 4) |
 | 6. README, versão 0.7.0 e instalador | A fazer |
 
-Suíte de testes no fim da etapa 3: **461 passed** (`node --check web/app.js` sem erro).
+Suíte de testes no fim da etapa 4: **466 passed** (`node --check web/app.js` sem erro).
 Numa máquina nova, rode `setup.bat` (ou `pip install -r requirements.txt`) antes: sem o
 `segno`, dois testes do QR code falham.
 A versão em `app/__init__.py` ainda é `0.6.3`; o README ainda não fala do modo remoto.
@@ -411,7 +411,61 @@ Não quebrar as funções que os testes extraem pelo nome.
 Conferir: `node --check`, a suíte inteira, e no navegador em 390×844 e em 1920×1030
 (etapa 5).
 
-## Etapa 4: revisão adversarial e correções (a fazer)
+## Etapa 4: revisão e correções (concluída)
+
+Feita depois da etapa 5 e em versão **enxuta**, por escolha do dono do projeto: uma
+revisão só (sem a rodada de revisores e verificadores em paralelo), com prioridade para
+a segurança, mais as quatro observações da verificação.
+
+### O que a revisão conferiu (27/11/2026)
+
+- **Segurança da guarda**: decisão pela porta de entrada; allowlist que nega o resto;
+  Host só com IP da rede (barra DNS rebinding); cookie `SameSite=Strict` mais a
+  conferência do Origin (barram CSRF de um site aberto no celular); token comparado
+  com `hmac.compare_digest`; limites de corpo; `/docs` desligado; uvicorn em
+  `warning` (o link com o token não vai para o log); `Referrer-Policy: no-referrer` no
+  pareamento. Sondado com o TestClient pela porta remota: `..` codificado de vários
+  jeitos (`%2f`, `%2e%2e`, `%5c`, barra invertida), `/STATIC`, `/api/Remote`,
+  `/api/remote/`, OPTIONS, Origin forjado e `null`, Host forjado: tudo recusado (404 do
+  StaticFiles, 403 `local_only`, 403 `origin` ou 400 `host`). Nada a corrigir.
+- **Corridas**: traduções seguram a trava só para ler e gravar e anotam a revisão certa;
+  aventura apagada no meio dá 404 tratado; contagens partem do horário de abertura.
+  Nada a corrigir.
+- **Regressões**: `desktop.py` reserva a porta local aleatória e religa o modo remoto em
+  paralelo; o `.spec` leva o `segno` e as pastas `web/` (com `manifest.json`) e
+  `assets/` (com `icon.png`) inteiras. O app congelado só é conferido na etapa 6.
+
+### Correções (as quatro observações da etapa 5)
+
+1. **Parar de outro aparelho**: o relatório da geração tem `cancelled`
+   (`GenerationReport`); a página que pediu a jogada, se não foi ela que apertou Parar,
+   avisa "A geração foi interrompida em outro aparelho: ficou o trecho já narrado." (ou
+   "... Nada foi salvo neste turno.").
+2. **Status depois da volta**: `refreshStatus` e `syncNow` marcam `state.serverDown`;
+   a primeira sincronização que responde confere o status na hora (1,4 s no navegador,
+   antes até 30 s).
+3. **Mensagem no aparelho remoto**: "O PC não respondeu. Confira se o jogo continua
+   aberto lá, com o modo remoto ligado, e se este aparelho está no mesmo Wi-Fi." (no
+   PC continua a mensagem de antes).
+4. **Consultas sem servidor**: com o pedido dado por perdido, `pollLive` não consulta
+   (2 consultas durante a queda no navegador, antes umas 20); a sincronização percebe
+   a volta.
+
+Testes novos em `test_multi_device.py` e `test_translategemma_and_stop.py`; conferido
+no navegador com os dois aparelhos.
+
+### Riscos aceitos (anotados, sem mudança)
+
+- O Parar é global: um Parar que chegue logo depois de uma geração terminar e outra
+  começar para a nova (janela menor que 1 s; o jogador queria parar mesmo).
+- O token fica em texto puro no `remote.json` (quem lê a pasta de dados do usuário já
+  tem acesso ao jogo); o link de pareamento pode ficar no histórico do navegador do
+  celular até o próximo "Desconectar aparelhos".
+- Um aparelho pareado pode mudar as configurações da aventura (modelo, num_ctx etc.) e
+  assim pesar no PC: é de propósito, aparelho pareado é da casa.
+
+### O plano original da etapa 4
+
 
 Mesmo método das versões anteriores: um revisor por área procura problemas no diff
 das etapas 1–3, cada achado passa por um verificador cético que tenta refutá-lo, e só

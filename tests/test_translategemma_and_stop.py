@@ -255,6 +255,7 @@ def test_stop_before_the_first_attempt_saves_nothing():
     engine.cancel_requested.set()
     report = engine.start(story)
     assert not report.accepted and "interrompida" in report.message and story.turns == []
+    assert report.cancelled and report.to_dict()["cancelled"] is True  # a página avisa quem não apertou Parar
 
 
 def test_stop_while_thinking_saves_nothing():
@@ -270,7 +271,7 @@ def test_stop_while_narrating_keeps_what_was_written():
     engine, backend, story = stream_engine([" The door", " creaks open.", " A cold", " wind blows."])
     backend.stop_after = 1  # para depois de " creaks open."
     report = engine.start(story)
-    assert report.accepted
+    assert report.accepted and report.cancelled
     result = story.turns[0].result
     assert "creaks open." in result and "wind" not in result
     assert any("Parar" in n for n in story.turns[0].metrics["notes"])
@@ -374,3 +375,9 @@ def test_stop_endpoint_only_acts_during_a_generation(tmp_path):
     app.state.engine.cancel_requested.set()
     data = client.post("/api/stories", json={"title": "T", "context": "Ctx.", "opening": "You see"}).json()
     assert data["story"]["turns"][0]["result"].strip() == "a door."
+
+
+def test_a_generation_that_was_not_stopped_is_not_marked_cancelled():
+    engine, _, story = stream_engine([" The door", " creaks open."])
+    report = engine.start(story)
+    assert report.accepted and report.cancelled is False

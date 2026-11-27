@@ -133,6 +133,9 @@ class GenerationReport:
     # Continuações automáticas (tamanho mínimo): {seed, raw, processed, ...}
     extensions: list[dict[str, Any]] = field(default_factory=list)
     result: str | None = None  # texto final aceito (com as continuações)
+    # Parar foi apertado (em qualquer aparelho): ficou o trecho já narrado, ou nada.
+    # A página que pediu a jogada avisa quando o Parar não foi dela.
+    cancelled: bool = False
 
     @property
     def retries(self) -> int:
@@ -712,6 +715,7 @@ class StoryEngine:
             tokenizer=built.tokenizer,
             attempts=attempts,
             prompt_mode="chat" if chat else "raw",
+            cancelled=cancelled,
         )
         if settings.generation.raw_baseline and attempts:
             report.baseline = self._baseline(attempts[0])

@@ -70,7 +70,10 @@ async function api(method, url, body) {
   try {
     res = await fetch(url, options);
   } catch {
-    throw new ApiError("O servidor do jogo não respondeu. Ele ainda está rodando?", 0, null);
+    // Num aparelho remoto, "o servidor" é o PC: as causas mais comuns são outras.
+    throw new ApiError(state.remoteClient
+      ? "O PC não respondeu. Confira se o jogo continua aberto lá, com o modo remoto ligado, e se este aparelho está no mesmo Wi-Fi."
+      : "O servidor do jogo não respondeu. Ele ainda está rodando?", 0, null);
   }
   let data = null;
   try { data = await res.json(); } catch { /* sem corpo */ }
@@ -902,9 +905,18 @@ async function mutate(request, { okMessage, keepInput = true } = {}) {
   try {
     const data = await request();
     if (ticket !== state.busyTicket) return null; // pedido dado por perdido: a página já se atualizou
+    // O Parar é um só para o jogo inteiro: sem aviso, uma jogada interrompida em
+    // outro aparelho só pareceria terminar no meio. (applyPayload zera o stopping.)
+    const stoppedElsewhere = Boolean(data.report && data.report.cancelled) && !state.stopping;
     state.busy = false;
     applyPayload(data);
-    if (data.error) showNotice(data.error, "warn");
+    const elsewhere = "A geração foi interrompida em outro aparelho";
+    if (data.error && stoppedElsewhere) {
+      // "Geração interrompida. Nada foi salvo neste turno." diz quem interrompeu
+      const told = data.error.replace(/^Geração interrompida\./, `${elsewhere}.`);
+      showNotice(told === data.error ? `${elsewhere}. ${data.error}` : told, "warn");
+    } else if (data.error) showNotice(data.error, "warn");
+    else if (stoppedElsewhere) showNotice(`${elsewhere}: ficou o trecho já narrado.`, "warn");
     else if (okMessage) showNotice(okMessage);
     if (!keepInput && !data.error) {
       input.value = "";
@@ -2796,7 +2808,9 @@ function stopLivePoll() {
 }
 
 async function pollLive() {
-  if (livePollInFlight) return;
+  // Conexão dada por perdida: quem descobre a volta é a sincronização (a cada 700 ms);
+  // insistir aqui a cada 350 ms só gastaria a bateria do celular.
+  if (livePollInFlight || (state.recovery && state.recovery.lost)) return;
   livePollInFlight = true;
   try {
     const data = await api("GET", `/api/live?v=${state.liveVersion}`);
@@ -3147,10 +3161,12 @@ async function refreshStatus() {
         box.title = info.error || box.title;
       }
     }
+    state.serverDown = false;
   } catch (err) {
     box.className = "status bad";
     $("status-text").textContent = "servidor offline";
     box.title = err.message;
+    state.serverDown = err.status === 0; // a sincronização confere de novo quando a conexão voltar
   }
 }
 
@@ -3264,11 +3280,17 @@ async function syncNow() {
       data = await syncRequest(`/api/sync${query.length ? `?${query.join("&")}` : ""}`);
     } catch (err) {
       if (err.status === 404) state.syncOff = true; // servidor de uma versão anterior: segue sem sincronizar
+      if (err.status === 0) state.serverDown = true; // quando voltar, o status é conferido (logo abaixo)
       if (recovery && state.recovery === recovery) {
         if (state.syncOff) endRecovery(recovery, false);
         else recoveryFailed(recovery);
       }
       return;
+    }
+    // O servidor voltou a responder: o ponto de status não espera os 30 s da próxima conferência.
+    if (state.serverDown) {
+      state.serverDown = false;
+      refreshStatus();
     }
     if (recovery) {
       if (state.recovery === recovery) await stepRecovery(recovery, data);
@@ -3457,7 +3479,9 @@ function endRecovery(recovery, ok) {
   state.pending = null;
   if (!ok) {
     if (recovery.giveUp) recovery.giveUp();
-    showNotice("O servidor do jogo não respondeu. Ele ainda está rodando?", "error");
+    showNotice(state.remoteClient
+      ? "O PC não respondeu. Confira se o jogo continua aberto lá, com o modo remoto ligado, e se este aparelho está no mesmo Wi-Fi."
+      : "O servidor do jogo não respondeu. Ele ainda está rodando?", "error");
     refreshStatus();
   }
   setBusy(false);

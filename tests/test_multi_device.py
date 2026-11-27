@@ -821,6 +821,8 @@ const recovered = [];
 async function stepRecovery(recovery, data) { recovered.push('step'); }
 function recoveryFailed(recovery) { recovered.push('failed'); }
 function endRecovery(recovery, ok) { recovered.push('end ' + ok); state.recovery = null; }
+const statusChecks = [];
+function refreshStatus() { statusChecks.push('status'); }
 const SYNC_TIMEOUT_MS = 50;
 let syncInFlight = false;
 const state = { story: { id: 'a' }, busy: false, recovery: null, syncRev: 5, syncSeq: 10, syncOff: false };
@@ -1430,3 +1432,72 @@ console.log(JSON.stringify(out));
     assert out["clash"]["sent"] == [] and out["clash"]["closed"] == [] and "alterado em outro aparelho" in out["clash"]["line"]
     assert out["otherField"]["sent"] == [{"language": "en", "memory": "You fear spiders."}]
     assert out["generating"]["sent"] == [] and out["generating"]["closed"] == [] and "Aguarde" in out["generating"]["line"]
+
+
+# -- etapa 4: observações da verificação (27/11/2026) -----------------------------------
+
+
+@needs_node
+def test_a_play_stopped_on_another_device_tells_who_stopped_it():
+    out = run_js(["expectFields", "mutate"], MUTATE_STUBS, """
+const out = {};
+const cut = { story: {}, error: null, report: { cancelled: true } };
+out.elsewhere = await attempt(async () => cut);
+state.busy = false;
+out.here = await attempt(async () => { state.stopping = true; return cut; });  // o Parar foi desta página
+state.stopping = false;
+state.busy = false;
+out.nothing = await attempt(async () => ({ story: {}, report: { cancelled: true },
+  error: 'Geração interrompida. Nada foi salvo neste turno.' }));
+state.busy = false;
+out.plain = await attempt(async () => ({ story: {}, error: null, report: { cancelled: false } }), { okMessage: 'ok' });
+console.log(JSON.stringify(out));
+""")
+    assert out["elsewhere"]["notices"] == [["warn", "A geração foi interrompida em outro aparelho: ficou o trecho já narrado."]]
+    assert out["here"]["notices"] == []
+    assert out["nothing"]["notices"] == [["warn", "A geração foi interrompida em outro aparelho. Nada foi salvo neste turno."]]
+    assert out["plain"]["notices"] == [["info", "ok"]]
+
+
+@needs_node
+def test_status_is_checked_again_as_soon_as_the_server_answers():
+    out = run_js(["syncRequest", "syncNow"], SYNC_NOW_STUBS, """
+const out = {};
+reply = Object.assign(new Error('sem resposta'), { status: 0 });
+await syncNow();
+out.down = [state.serverDown, statusChecks.length];
+reply = { unchanged: true, rev: 5 };
+await syncNow();
+out.back = [state.serverDown, statusChecks.length];
+await syncNow();
+out.once = statusChecks.length;
+console.log(JSON.stringify(out));
+""")
+    assert out == {"down": [True, 0], "back": [False, 1], "once": 1}
+    assert "state.serverDown = err.status === 0;" in function("refreshStatus")
+
+
+def test_remote_devices_get_a_connection_message_about_the_pc():
+    for name in ("api", "endRecovery"):
+        body = function(name)
+        assert "state.remoteClient" in body and "O PC não respondeu." in body and "mesmo Wi-Fi" in body, name
+
+
+@needs_node
+def test_live_narration_is_not_polled_while_the_connection_is_lost():
+    out = run_js(["pollLive"], """
+const calls = [];
+async function api(method, url) { calls.push(url); return { unchanged: true }; }
+let livePollInFlight = false;
+function stopLivePoll() {}
+const state = { busy: true, remoteBusy: false, live: null, liveVersion: 3, recovery: { lost: true } };
+""", """
+await pollLive();
+const lost = calls.length;
+state.recovery = { lost: false };  // voltou do segundo plano: a resposta ainda pode chegar
+await pollLive();
+state.recovery = null;
+await pollLive();
+console.log(JSON.stringify({ lost, after: calls.length }));
+""")
+    assert out == {"lost": 0, "after": 2}
