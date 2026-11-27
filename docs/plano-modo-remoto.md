@@ -28,12 +28,12 @@ página web já é a interface, então bastam quatro partes:
 | 3. Layout de celular | **Concluída e conferida no navegador** (falta celular de verdade, etapa 5) |
 | 4. Revisão e correções | **Concluída** (revisão enxuta, depois da 5) |
 | 5. Verificação no navegador e num celular de verdade | **Concluída** (navegador e celular de verdade; feita antes da 4) |
-| 6. README, versão 0.7.0 e instalador | A fazer |
+| 6. README, versão 0.7.0 e instalador | **Concluída** (falta só publicar, quando o dono pedir) |
 
-Suíte de testes no fim da etapa 4: **466 passed** (`node --check web/app.js` sem erro).
+Suíte de testes no fim da etapa 6: **466 passed** (`node --check web/app.js` sem erro).
 Numa máquina nova, rode `setup.bat` (ou `pip install -r requirements.txt`) antes: sem o
 `segno`, dois testes do QR code falham.
-A versão em `app/__init__.py` ainda é `0.6.3`; o README ainda não fala do modo remoto.
+A versão em `app/__init__.py` é `0.7.0`; o README tem a seção "Modo remoto".
 
 O trabalho está no branch **`modo-remoto`**. O `main` continua igual à release 0.6.3.
 
@@ -582,7 +582,33 @@ Safari, Samsung Internet), e se possível um print.
   turnos, girar a tela, abrir o teclado, deixar o celular dormir no meio de uma geração,
   "Desconectar aparelhos".
 
-## Etapa 6: README, versão e instalador (a fazer)
+## Etapa 6: README, versão e instalador (concluída)
+
+### O que foi feito (27/11/2026)
+
+- README: notas da 0.7.0 no topo, aviso do botão Remoto depois da tabela dos três jeitos
+  de rodar, linhas **Remoto** e **Rolagem automática** na tabela de controles, seção
+  "Modo remoto" (ligar, Firewall, rede Privada, Wi-Fi de convidados, VPN, segurança, o
+  que fica só no PC, vários aparelhos) com "No celular", `remote.json` na tabela do app
+  instalado, os testes do modo remoto, `AIDC_REMOTE_PORT` e `AIDC_REMOTE_HOST`, e duas
+  limitações (sem criptografia e só por IP; Parar global).
+- `app/__init__.py`: `0.7.0`.
+- `build.bat`: testes (466), PyInstaller e Inno Setup sem erro;
+  `dist\installer\AIDungeonClassic-Setup-0.7.0.exe` (61,6 MB) e o `.sha256` dele, no mesmo
+  formato das versões anteriores. Sem Ollama instalado nesta máquina, o build usou a cópia
+  de `build\ollama`.
+- Programa congelado (`dist\AI Dungeon Classic`) conferido sem instalar, com pastas
+  temporárias e `AIDC_REMOTE_HOST=127.0.0.1`: versão 0.7.0, modo remoto liga, **QR code
+  gerado** (o `segno` foi junto), pareamento, `/icon.png`, `manifest.json` e 403 em
+  `/api/providers` pela porta remota; desliga e fecha normalmente.
+
+### Falta
+
+- Publicar (merge no `main`, push, tag `v0.7.0` e release com o instalador e o `.sha256`)
+  só quando o dono do projeto pedir.
+
+### O plano original da etapa 6
+
 
 - README: seção "Modo remoto" (como ligar, Firewall, rede Privada, Wi-Fi de visitantes
   bloqueia, sem criptografia: só em rede de casa, "Desconectar aparelhos", o que fica só

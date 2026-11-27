@@ -9,7 +9,13 @@ Não é um chatbot. No preset Classic 2019, o modelo recebe uma narrativa incomp
 continua (`/api/generate` com `raw: true`, sem system prompt, sem template de chat). Para
 modelos de chat atuais há um **modo chat** opcional (veja "Formato do prompt").
 
-> **Versão 0.6.3**: núcleo narrativo, testes, interface com
+> **Versão 0.7.0**: **modo remoto**. O jogo que roda neste PC pode ser aberto no celular,
+> num tablet ou em outro computador da rede de casa, pelo navegador, sem app e sem internet:
+> liga no botão **Remoto** e conecta lendo um QR code. A página ganhou um layout de celular
+> (retrato, toque e teclado virtual), e vários aparelhos podem jogar a mesma aventura ao mesmo
+> tempo: cada um vê o que o outro faz, ao vivo, e o Parar vale de qualquer um. Veja "Modo remoto".
+>
+> Até a 0.6.3: núcleo narrativo, testes, interface com
 > Do/Say/Story/Continuar/Tentar de novo/Desfazer/Editar, memória, cenários prontos,
 > carregar e exportar aventuras, painel de depuração, salvamento automático, outros
 > modelos (Ollama, servidores `/v1/completions`, OpenAI, Claude e 9router), Raw Baseline,
@@ -29,6 +35,9 @@ Há três jeitos de rodar:
 | **Instalador** (`AIDungeonClassic-Setup-<versão>.exe`) | Jogar em outra máquina: instala o jogo com janela própria e um Ollama embutido. Veja "Instalador". |
 | `desktop.bat` | Janela própria, rodando pelo código-fonte deste projeto. |
 | `start.bat` | No navegador, em <http://127.0.0.1:8000>. |
+
+Nos três, o botão **Remoto** abre o jogo também para o celular ou outro aparelho da mesma
+rede Wi-Fi (veja "Modo remoto").
 
 ## Requisitos
 
@@ -55,7 +64,8 @@ e o painel direito. Os painéis ficam sempre visíveis; os botões do topo só t
 mostra. **Esquerda:** Raciocínio (padrão), Nova aventura e Carregar. **Direita:** Contexto
 (padrão), Depuração, Memória, Modelos e a edição de um trecho. Nada abre por cima da história:
 ao concluir ou cancelar um formulário, o painel volta ao padrão. Em janelas com menos de 1100 px
-de largura, os painéis viram camadas abertas pelos botões e fechadas pelo ×.
+de largura, os painéis viram camadas abertas pelos botões e fechadas pelo ×, uma de cada vez.
+Em telas de celular (até 560 px) a página muda de forma: veja "No celular", em "Modo remoto".
 
 | Controle | O que faz |
 |---|---|
@@ -81,6 +91,8 @@ de largura, os painéis viram camadas abertas pelos botões e fechadas pelo ×.
 | **Raw baseline** | Mostra, abaixo de cada turno, a saída bruta do modelo antes do pós-processamento. Veja "Raw Baseline" abaixo. |
 | **Depuração** | Prompt exato enviado, resposta bruta e processada, tokens, tokens/s, seed, turnos dentro e fora do contexto, tentativas rejeitadas. "Pré-visualizar próximo prompt" monta o prompt de um Continuar sem chamar o modelo. |
 | **Configurações** | Modelo, backend, preset, formato do prompt (texto puro ou chat, com a instrução de sistema) e todos os parâmetros de inferência, contexto e geração desta aventura. |
+| **Remoto** | Painel à direita que libera o jogo para outros aparelhos da rede local: link, QR code e "Desconectar aparelhos". Aceso enquanto o modo remoto está ligado. Veja "Modo remoto". |
+| **Rolagem automática** | Ligada, a história acompanha o texto novo enquanto você está no fim dela. Se você subiu para reler, a tela fica parada e aparece **novo texto ↓**, que leva ao fim. Desligada, a tela nunca rola sozinha. |
 
 Para o GPT-2 do AI Dungeon, escreva em inglês ou ligue a tradução. Com um modelo de chat
 multilíngue, como o Qwen 3.5, você pode escolher **Português direto**. Nesse modo, Do preserva
@@ -94,6 +106,64 @@ como no original.
 
 A primeira geração depois de abrir o Ollama demora mais, porque o modelo é carregado
 na memória. Em CPU, espere algo como 5 a 10 tokens por segundo.
+
+## Modo remoto
+
+O jogo continua rodando neste PC (o modelo, o Ollama e as aventuras ficam aqui), e o
+celular, um tablet ou outro computador da casa abrem a mesma aventura no navegador. Não
+precisa de app nem de internet: o próprio jogo entrega a página para a rede local.
+
+**Para ligar:**
+
+1. Clique em **Remoto**, no topo, e marque **Permitir acesso pela rede local**.
+2. Na primeira vez, o Windows pergunta pelo Firewall se o programa pode usar a rede (com o
+   código-fonte aparece como **Python**; no app instalado, como **AI Dungeon Classic**).
+   Marque **Redes privadas** e permita. Pede uma conta de administrador.
+3. No celular, conectado ao **mesmo Wi-Fi**, aponte a câmera para o QR code do painel ou
+   abra o link mostrado ali.
+
+Depois de conectado, o aparelho pode abrir direto o endereço do PC (por exemplo,
+`http://192.168.0.10:8765`) por 30 dias. A escolha ligado/desligado fica salva: se o modo
+remoto estava ligado, ele volta junto com o jogo.
+
+**Se o celular não abrir o link:**
+
+- o Wi-Fi do PC precisa estar marcado como rede **Privada** (Configurações → Rede e Internet
+  → Wi-Fi → a sua rede);
+- Wi-Fi de convidados costuma isolar os aparelhos uns dos outros: use a rede principal;
+- com VPN ou adaptadores de rede virtuais, o PC pode ter mais de um endereço: o painel mostra
+  todos os links; tente o outro.
+
+**Segurança.** A conexão não é criptografada (é HTTP puro na rede local): use só na rede da
+sua casa, nunca em Wi-Fi público. Só entra quem abriu o link de pareamento ou leu o QR code,
+que levam um segredo; **Desconectar aparelhos** troca o segredo e todos precisam conectar de
+novo. Pelos outros aparelhos dá para jogar, criar, carregar, editar e configurar aventuras,
+mas chaves de API, download e remoção de modelos e tradutores, iniciar o Ollama e o próprio
+modo remoto continuam só no PC.
+
+**Vários aparelhos ao mesmo tempo.** Cada página confere a cada 2 segundos se algo mudou.
+Quando um aparelho joga, os outros que estão na mesma aventura travam os controles, mostram
+"Outro aparelho está gerando…" e a narração ao vivo, e qualquer um pode apertar **Parar**
+(quem pediu a jogada é avisado). Desfazer, Tentar de novo, editar e trocar de versão feitos
+numa tela desatualizada são recusados em vez de apagar o que o outro criou. Um formulário
+aberto (Memória, Editar) não perde o que foi digitado. Se outro aparelho começar outra
+aventura, aparece um aviso com o botão **Abrir**; a página nunca troca sozinha. Se o celular
+dormir ou o Wi-Fi cair no meio de uma jogada, a página reconecta e mostra o resultado.
+
+### No celular
+
+- O topo tem só o título, o ponto de status (toque nele para ver a mensagem) e **Menu**, com
+  os botões do topo; **Opções**, no menu, traz Raw baseline, Texto original, Rolagem
+  automática, Modelo e Idioma.
+- Os painéis abrem em tela cheia, um por vez; o gesto ou botão de voltar do Android fecha o
+  painel em vez de sair do jogo.
+- Ao lado de Do/Say/Story ficam **»** Continuar, **↻** Tentar de novo, **↶** Desfazer e
+  **✎** Editar. Com o teclado aberto, essa linha some para a história ter espaço.
+- Enter envia; com a caixa vazia não faz nada (Continuar é o botão »); no modo Story, Enter
+  quebra a linha.
+- Tocar num trecho abre o balão de tradução embaixo da tela. Com a tradução ligada, tocar num
+  parágrafo mostra o original em inglês.
+- "Adicionar à tela inicial" no navegador cria um ícone que abre o jogo sem a barra de endereço.
 
 ## Instalador
 
@@ -121,6 +191,7 @@ Onde fica cada coisa no app instalado:
 |---|---|
 | Aventuras | `%APPDATA%\AI Dungeon Classic\saves` (continuam lá se você desinstalar) |
 | Logs (jogo e Ollama embutido) | `%APPDATA%\AI Dungeon Classic\logs` |
+| Modo remoto (porta, segredo de pareamento, ligado/desligado) | `%APPDATA%\AI Dungeon Classic\remote.json` |
 | Modelos | pasta padrão do Ollama, `%USERPROFILE%\.ollama\models` |
 
 **Qual Ollama o jogo usa.** Ao abrir, o jogo procura nesta ordem:
@@ -562,7 +633,11 @@ simuladas), chaves criptografadas, a tradução, o modo chat (montagem das mensa
 painel Contexto), o tamanho mínimo, a remoção do `<think>` e o preset Qwen 3.5 Narrativa
 (janela maior, orçamento, persistência, migração e limite de 150 tokens). Também cobrem
 português direto, ações sem tradução, instruções localizadas, troca de idioma e Retry com
-histórico em idiomas distintos. Se o Node estiver instalado, um
+histórico em idiomas distintos. O modo remoto é testado sem abrir porta na rede (o
+servidor da rede local é simulado ou abre só em 127.0.0.1): pareamento, a guarda de acesso,
+rotas só do PC, vários aparelhos na mesma aventura (revisões, recusa de operações
+desatualizadas, Parar de outro aparelho, reconexão) e o layout de celular. Se o Node estiver
+instalado, várias funções do `web/app.js` rodam nele com um DOM simulado, e um
 teste confere que a sugestão de preset do `web/app.js` é igual à do Python. Um teste usa o tradutor local de verdade se
 ele estiver baixado.
 
@@ -580,7 +655,9 @@ ele estiver baixado.
 | `AIDC_OLLAMA_EXE` | caminho de um `ollama.exe` a usar quando o Ollama estiver fechado |
 | `AIDC_OLLAMA_PREFER` | `bundled` força o Ollama embutido (para testar numa máquina que já tem Ollama) |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NINEROUTER_API_KEY` | chaves usadas quando não há uma salva em Provedores |
-| `AIDC_DATA_DIR` | `%APPDATA%\AI Dungeon Classic` (chaves, tradutores, logs) |
+| `AIDC_DATA_DIR` | `%APPDATA%\AI Dungeon Classic` (chaves, tradutores, logs, modo remoto) |
+| `AIDC_REMOTE_PORT` | `8765` (porta do modo remoto; ocupada, o jogo usa outra e avisa no painel) |
+| `AIDC_REMOTE_HOST` | `0.0.0.0` (todas as redes; `127.0.0.1` testa o modo remoto só nesta máquina) |
 
 `start.bat --check` só verifica o Ollama; `start.bat --no-browser` não abre o navegador.
 
@@ -605,3 +682,8 @@ ele estiver baixado.
   sua chave (use **Testar** em Provedores).
 - O tradutor local é literal: às vezes troca palavras ("goblin" → "duende") ou erra
   expressões. Nomes próprios podem ser traduzidos.
+- O modo remoto não tem criptografia (HTTP na rede local) e só aceita o endereço IP do PC:
+  `http://nome-do-pc.local:8765` não funciona. O segredo de pareamento fica em texto puro no
+  `remote.json`.
+- O Parar vale para o jogo inteiro: se for apertado no exato instante em que uma geração
+  termina e outra começa, ele interrompe a nova.
