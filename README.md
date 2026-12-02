@@ -9,6 +9,13 @@ Não é um chatbot. No preset Classic 2019, o modelo recebe uma narrativa incomp
 continua (`/api/generate` com `raw: true`, sem system prompt, sem template de chat). Para
 modelos de chat atuais há um **modo chat** opcional (veja "Formato do prompt").
 
+> **Versão 0.8.0**: **assistente de aventura**. Um segundo modelo, de chat, conversa com você
+> em português e cria a aventura junto com você (Nova aventura → **Com IA**: título, contexto,
+> memória, abertura, modelo, preset e a instrução do narrador, para revisar antes de começar)
+> ou ajusta a que está em andamento (botão **Assistente**: "narrador mais sombrio", "respostas
+> mais curtas"), sempre com uma proposta de antes e depois que só vale quando você clica em
+> **Aplicar**. Veja "Assistente de aventura".
+>
 > **Versão 0.7.1**: **segundo plano**. No app de janela, com o modo remoto ligado, fechar a
 > janela deixa o jogo rodando na bandeja do Windows para continuar pelo celular; abrir o
 > atalho de novo só traz a janela de volta.
@@ -66,7 +73,7 @@ Dê dois cliques em `start.bat`. O jogo abre em <http://127.0.0.1:8000> (só nes
 
 A tela tem três colunas até embaixo: o painel esquerdo, a história com a caixa de ação no meio
 e o painel direito. Os painéis ficam sempre visíveis; os botões do topo só trocam o que cada um
-mostra. **Esquerda:** Raciocínio (padrão), Nova aventura e Carregar. **Direita:** Contexto
+mostra. **Esquerda:** Raciocínio (padrão), Assistente, Nova aventura e Carregar. **Direita:** Contexto
 (padrão), Depuração, Memória, Modelos e a edição de um trecho. Nada abre por cima da história:
 ao concluir ou cancelar um formulário, o painel volta ao padrão. Em janelas com menos de 1100 px
 de largura, os painéis viram camadas abertas pelos botões e fechadas pelo ×, uma de cada vez.
@@ -92,7 +99,8 @@ Em telas de celular (até 560 px) a página muda de forma: veja "No celular", em
 | **Narração ao vivo** | Enquanto o modelo escreve, a sua ação aparece na história e a narração vai sendo escrita logo abaixo, no ritmo da geração (modelos do Ollama, em chat ou texto puro). É uma prévia: ao terminar, entra o texto final, já pós-processado. Se uma tentativa for rejeitada, a prévia recomeça. |
 | **Raciocínio** | Painel à esquerda só com o raciocínio do modelo (a narração fica na história), em tempo real, antes da narração. Ligue "Pensar antes de narrar" no painel (modelos de chat do Ollama com raciocínio, como o Qwen3). O raciocínio fica guardado em cada turno para rever depois, mas **nunca entra no contexto**. Há um limite de tokens de raciocínio, reservado no orçamento do prompt; passando dele, o modelo narra sem raciocínio. Cada turno fica mais lento. |
 | **Clique num trecho** | Abre um balão de tradução, como o "Traduzir" do Chrome: escolha o tradutor (Argos ou qualquer modelo de chat) e o trecho aparece em português, com "Mostrar original" para voltar. Funciona também em inglês direto. "Traduzir todos" traduz os trechos que faltam. A tradução fica guardada na aventura e nunca entra no prompt. No modo de edição aparece sempre o original. |
-| **Nova aventura** | Cenários prontos (Fantasia, Mistério, Apocalipse, Cyberpunk, Medieval) ou Personalizado. Você escolhe classe, nome e inventário; o contexto e a abertura são montados e continuam editáveis. "Outra abertura" troca a cena inicial. |
+| **Nova aventura** | **Manual**: cenários prontos (Fantasia, Mistério, Apocalipse, Cyberpunk, Medieval) ou Personalizado. Você escolhe classe, nome e inventário; o contexto e a abertura são montados e continuam editáveis. "Outra abertura" troca a cena inicial. Com preset de chat aparece também a **Instrução do narrador**, editável. **Com IA**: o assistente conversa com você e preenche o formulário (veja "Assistente de aventura"). Embaixo do seletor de preset, para que modelo ele serve e quando evitar. |
+| **Assistente** | Painel à esquerda para pedir ajustes à aventura em andamento, em paralelo com a narração. Cada pedido vira uma proposta com antes e depois de cada campo, **Aplicar** e **Descartar**; depois de aplicada, **Desfazer ajuste**. Veja "Assistente de aventura". |
 | **Raw baseline** | Mostra, abaixo de cada turno, a saída bruta do modelo antes do pós-processamento. Veja "Raw Baseline" abaixo. |
 | **Depuração** | Prompt exato enviado, resposta bruta e processada, tokens, tokens/s, seed, turnos dentro e fora do contexto, tentativas rejeitadas. "Pré-visualizar próximo prompt" monta o prompt de um Continuar sem chamar o modelo. |
 | **Configurações** | Modelo, backend, preset, formato do prompt (texto puro ou chat, com a instrução de sistema) e todos os parâmetros de inferência, contexto e geração desta aventura. |
@@ -111,6 +119,57 @@ como no original.
 
 A primeira geração depois de abrir o Ollama demora mais, porque o modelo é carregado
 na memória. Em CPU, espere algo como 5 a 10 tokens por segundo.
+
+## Assistente de aventura
+
+Um segundo modelo, de chat, que conversa com você em português, sabe como este programa
+monta o prompt do narrador e mexe na aventura por ele. Ele nunca narra: a história continua
+com o modelo escolhido para a aventura.
+
+**Criar com IA.** Em **Nova aventura**, escolha **Com IA** e o modelo do assistente, e conte o
+que quer: gênero, tom, quem você é, como começa. Ele pergunta o que faltar e monta título,
+contexto permanente, memória, abertura, o modelo narrador, o preset e, com narrador de chat,
+a instrução do narrador. O cartão **Até agora** mostra o que já está definido e por que ele
+escolheu aquele preset. **Revisar e começar** preenche o formulário Manual: dá para mudar
+qualquer campo antes de clicar em **Começar**. Até lá a conversa fica salva, e o aparelho em
+que ela começou a reabre se você recarregar a página; **Recomeçar a conversa** descarta.
+
+**Ajustar durante o jogo.** O botão **Assistente** abre a conversa da aventura aberta. Peça o
+que quiser mudar ("deixe o narrador mais sombrio", "quero respostas mais curtas", "lembre que
+perdi a espada") ou use os atalhos. O assistente olha o que o narrador recebe agora e responde
+com uma **proposta**: cada campo com o antes, o depois e o motivo. Nada muda sem **Aplicar**;
+depois de aplicada, **Desfazer ajuste** volta ao que era. Ele pode mudar o título, o contexto
+permanente, a memória, a abertura, a instrução do narrador e, dentro de limites seguros, a
+temperatura, o top_p, a penalidade de repetição, o tamanho da resposta, o tamanho mínimo e o
+Strict Player Agency. Não troca o modelo nem o preset durante o jogo (pode sugerir; a troca é
+em Configurações) e nunca mexe nos turnos.
+
+O assistente roda **em paralelo com a narração**: dá para conversar enquanto o narrador
+escreve, e o Aplicar espera a narração terminar (o botão libera sozinho). A conversa fica
+salva junto com a aventura, aparece nos outros aparelhos do modo remoto e vai na exportação
+JSON. Ela nunca entra no prompt do narrador.
+
+**Que modelo usar.** Só modelos que aceitam instrução de sistema: modelos de chat do Ollama
+(Qwen, Llama, Gemma...), OpenAI, Claude e 9router. O GPT-2 do AI Dungeon e os modelos base não
+servem de assistente (servem de narrador, e o assistente sabe escrever para eles). O seletor
+sugere primeiro o **mesmo modelo do narrador**: dois modelos locais diferentes disputam a
+memória da placa de vídeo e deixam a narração mais lenta, e o seletor avisa quando for o caso.
+O Ollama costuma atender um pedido por vez: perguntando durante uma narração, a resposta
+espera, e a página mostra "na fila do Ollama…".
+
+**Assistente por API.** Cada mensagem envia a instrução do assistente (o manual do jogo e o
+estado da aventura, uns 3 mil tokens) e a parte da conversa que couber. Embaixo do seletor
+aparece a estimativa de tokens por mensagem e, embaixo de cada resposta, os tokens enviados e
+recebidos. O provedor cobra por token.
+
+**Depuração.** Embaixo de cada resposta, **Depuração** mostra a resposta bruta do modelo e,
+quando a proposta veio com erro, o que o jogo devolveu a ele e a correção. O jogo pede até
+duas correções; sem acerto, a resposta avisa que não conseguiu montar a proposta. **O que o
+assistente recebe agora**, embaixo da caixa de texto, mostra a instrução e as mensagens do
+próximo pedido.
+
+Para narradores de chat locais pequenos, de 2B a 4B, o preset que melhor funciona é o
+**Qwen 3.5 — Narrativa (16k)**, e é o que o assistente costuma escolher para eles.
 
 ## Modo remoto
 
@@ -210,6 +269,7 @@ Onde fica cada coisa no app instalado:
 | O quê | Onde |
 |---|---|
 | Aventuras | `%APPDATA%\AI Dungeon Classic\saves` (continuam lá se você desinstalar) |
+| Conversas do assistente | `%APPDATA%\AI Dungeon Classic\saves\assistente` (as de criação, antes de a aventura começar, em `rascunhos`) |
 | Logs (jogo e Ollama embutido) | `%APPDATA%\AI Dungeon Classic\logs` |
 | Modo remoto (porta, segredo de pareamento, ligado/desligado) | `%APPDATA%\AI Dungeon Classic\remote.json` |
 | Modelos | pasta padrão do Ollama, `%USERPROFILE%\.ollama\models` |
@@ -656,7 +716,10 @@ português direto, ações sem tradução, instruções localizadas, troca de id
 histórico em idiomas distintos. O modo remoto é testado sem abrir porta na rede (o
 servidor da rede local é simulado ou abre só em 127.0.0.1): pareamento, a guarda de acesso,
 rotas só do PC, vários aparelhos na mesma aventura (revisões, recusa de operações
-desatualizadas, Parar de outro aparelho, reconexão) e o layout de celular. Se o Node estiver
+desatualizadas, Parar de outro aparelho, reconexão) e o layout de celular. O assistente de
+aventura é testado com modelos simulados: o formato da proposta, a validação e os limites, a
+correção automática, aplicar e desfazer, propostas desatualizadas, a conversa salva, a
+instrução que ele recebe, o contexto no Ollama e a fila atrás da narração. Se o Node estiver
 instalado, várias funções do `web/app.js` rodam nele com um DOM simulado, e um
 teste confere que a sugestão de preset do `web/app.js` é igual à do Python. Um teste usa o tradutor local de verdade se
 ele estiver baixado.
@@ -707,3 +770,10 @@ ele estiver baixado.
   `remote.json`.
 - O Parar vale para o jogo inteiro: se for apertado no exato instante em que uma geração
   termina e outra começa, ele interrompe a nova.
+- O assistente de aventura foi testado com modelos simulados. Com modelos de verdade, a
+  qualidade depende do modelo: os pequenos podem perguntar demais ou errar o formato da
+  proposta (o jogo pede correção, e nada muda sem você aplicar).
+- A conversa de criação com IA é lembrada por aparelho: começar no PC e continuar no celular
+  não acontece sozinho. Uma resposta do assistente por vez em cada página.
+- A estimativa de tokens do assistente por API conta caracteres; o provedor conta com o
+  tokenizador dele, então o valor cobrado varia um pouco.

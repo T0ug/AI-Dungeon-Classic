@@ -45,17 +45,18 @@ Dois usos:
 | 2. Criação com IA (Nova aventura → Com IA) | **Concluída** |
 | 3. Assistente durante o jogo (painel, propostas, aplicar, desfazer) | **Concluída** |
 | Itens do desenho que faltavam (Depuração, fila, custo, guia dos presets, `num_predict`) | **Concluídos** em 01/12/2026 (ver "O que falta") |
-| 4. Qualidade das conversas com modelos reais | A fazer (precisa do dono do projeto com os modelos dele) |
-| 5. Revisão e verificação (navegador e celular) | A fazer |
-| 6. README, versão 0.8.0 e instalador | A fazer |
+| 4. Qualidade das conversas com modelos reais | A fazer, agora sobre a 0.8.0 publicada (precisa do dono do projeto com os modelos dele) |
+| 5. Revisão e verificação (navegador e celular) | A fazer, agora sobre a 0.8.0 publicada |
+| 6. README, versão 0.8.0 e instalador | **Concluída e publicada** (release v0.8.0, 01/12/2026) |
 
 Ponto de partida: release 0.7.1 (`main`), 476 testes. Trabalho no branch **`assistente`**.
 Suíte no fim da etapa 0: **484 passed**; etapa 1: **506**; etapa 2: **512**; etapa 3: **518**;
-itens do desenho: **533 passed**.
-A versão em `app/__init__.py` continua `0.7.1` (passa a `0.8.0` na etapa 6).
+itens do desenho e etapa 6: **533 passed**.
+A versão em `app/__init__.py` é `0.8.0`.
 
-O branch `assistente` foi enviado ao GitHub em 27/11/2026 (`origin/assistente`), sem
-merge no `main` e sem release: o instalador publicado continua sendo o da 0.7.1.
+O branch `assistente` foi enviado ao GitHub em 27/11/2026. Em 01/12/2026, a pedido do dono
+do projeto, ele foi juntado no `main` e publicado como **v0.8.0**, antes das etapas 4 e 5:
+o que elas acharem sai numa 0.8.x.
 
 ## O que falta (01/12/2026)
 
@@ -68,7 +69,7 @@ delas, mais abaixo.
 |---|---|---|
 | 4. Qualidade com modelos reais | Rodar o roteiro da etapa 4 (8 itens) com o Qwen 3.5 de 2B ou 4B como narrador e assistente. Com a Depuração de cada resposta (na tela) e os arquivos das conversas, ajustar a instrução do assistente (`app/assistant_prompts.py`) e o guia dos presets (`PRESET_GUIDE`), com um teste para cada regra nova. | O dono do projeto joga e manda os arquivos; o ajuste vem depois. |
 | 5. Revisão e verificação | Revisão do código do assistente (lista na etapa 5), incluindo o que entrou em 01/12/2026; decidir as limitações conhecidas abaixo; conferir no navegador (PC e celular, dois aparelhos) e num celular de verdade. | Claude; o celular de verdade, o dono. |
-| 6. README, 0.8.0 e instalador | Seção "Assistente de aventura" no README e notas da 0.8.0; `app/__init__.py` em `0.8.0`; `build.bat` e conferir o programa gerado. Publicar (merge no `main`, tag `v0.8.0`, release com o instalador e o `.sha256`, como na 0.7.0) só quando o dono pedir. | Claude, com o OK do dono para publicar. |
+| 0.8.x | O que as etapas 4 e 5 acharem: corrigir no branch, versão 0.8.1 (ou seguinte), `build.bat` e publicar quando o dono pedir, como na 0.8.0. | Claude, com o OK do dono para publicar. |
 
 ### Previsto no desenho: feito em 01/12/2026
 
@@ -647,7 +648,39 @@ teste.
   assistente recebe agora", custo por API, fila do Ollama, guia dos presets).
 - Navegador (1920×1030 e 390×844, dois aparelhos) e celular de verdade.
 
-## Etapa 6: README, versão e instalador (a fazer)
+## Etapa 6: README, versão e instalador (concluída)
+
+### O que foi feito (01/12/2026)
+
+- README: notas da 0.8.0 no topo; Assistente na lista do painel esquerdo; linhas **Nova
+  aventura** (Manual, Com IA, Instrução do narrador, guia do preset) e **Assistente** na
+  tabela de controles; seção "Assistente de aventura" (criar com IA, ajustar durante o
+  jogo, em paralelo com a narração, que modelo usar, assistente por API, Depuração, o
+  Qwen 3.5 — Narrativa para chats de 2B a 4B); conversas do assistente na tabela do app
+  instalado; os testes do assistente; três limitações (testado com modelos simulados,
+  rascunho por aparelho e uma resposta por página, estimativa de tokens por caracteres).
+- `app/__init__.py`: `0.8.0`.
+- `build.bat`: testes (533), PyInstaller e Inno Setup sem erro;
+  `dist\installer\AIDungeonClassic-Setup-0.8.0.exe` (65,8 MB) e o `.sha256` dele, no mesmo
+  formato das versões anteriores. Sem Ollama instalado nesta máquina, o build usou a cópia
+  de `build\ollama`.
+- Programa congelado (`dist\AI Dungeon Classic`) conferido sem instalar, com pastas
+  temporárias e `AIDC_REMOTE_HOST=127.0.0.1`: versão 0.8.0, os 6 presets com o guia, os
+  modelos do Ollama, a prévia do assistente (`/api/assistant/preview`), modo remoto com QR
+  code, pareamento, `/api/assistant-live` liberado e `/api/providers` recusado (403) pela
+  porta remota.
+- Instalado por cima da 0.7.1 nesta máquina (silencioso; `%APPDATA%` intacto): abre na
+  0.8.0, com o Ollama e o modo remoto de volta na porta 8765.
+
+### Publicação (01/12/2026, a pedido do dono do projeto)
+
+- `assistente` juntado no `main` (avanço direto, sem commit de merge), tag `v0.8.0`, push
+  do `main`, do branch e da tag.
+- Release "AI Dungeon Classic 0.8.0" (Latest) com `AIDungeonClassic-Setup-0.8.0.exe` e o
+  `.sha256`, notas no formato da 0.7.1 (Novidades, Instalação, Validação), dizendo que
+  ainda não houve rodada com modelos reais (etapa 4).
+
+### O plano original da etapa 6
 
 - README: seção "Assistente de aventura" (criação, ajustes, modelos aceitos, o que ele
   pode mudar, o aviso dos dois modelos locais, custo por API), linha na tabela de
