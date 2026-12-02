@@ -96,21 +96,27 @@
             <select id="ap-model"></select>
           </label>
           <p id="ap-model-hint" class="muted small" hidden></p>
+          <p id="ap-cost" class="muted small as-cost" hidden></p>
           <div id="ap-chat" class="as-chat ap-chat" aria-live="polite">
             <p class="as-intro muted">Peça o que quiser mudar na narração: o tom do narrador, o tamanho das respostas, um fato para ele lembrar, menos decisões pelo seu personagem. O assistente olha o que o narrador recebe agora e propõe a mudança; nada muda sem você clicar em Aplicar.</p>
           </div>
+          <!-- a resposta ao vivo (ou "na fila do Ollama") logo embaixo da pergunta -->
+          <div id="ap-live" class="as-msg assistant as-live" hidden></div>
           <div class="as-chips ap-chips">
             <button type="button" class="small-btn" data-ap-chip="Deixe o narrador mais sombrio e sério.">Mais sombrio</button>
             <button type="button" class="small-btn" data-ap-chip="Quero respostas mais curtas.">Respostas mais curtas</button>
             <button type="button" class="small-btn" data-ap-chip="Quero mais falas dos outros personagens.">Mais diálogos</button>
             <button type="button" class="small-btn" data-ap-chip="Atualize a memória com o que aconteceu de importante até agora.">Atualizar a memória</button>
           </div>
-          <div id="ap-live" class="as-msg assistant as-live" hidden></div>
           <p id="ap-error" class="form-error" hidden></p>
           <div class="as-input">
             <textarea id="ap-input" rows="2" maxlength="4000" placeholder="Peça um ajuste ao assistente…" enterkeyhint="send"></textarea>
             <button type="button" class="primary" id="ap-send">Enviar</button>
           </div>
+          <details id="ap-prompt" class="as-prompt">
+            <summary>O que o assistente recebe agora</summary>
+            <div class="as-prompt-body"></div>
+          </details>
         </div>
       </section>
 
@@ -129,6 +135,7 @@
               <select id="as-model"></select>
             </label>
             <p id="as-model-hint" class="muted small" hidden></p>
+            <p id="as-cost" class="muted small as-cost" hidden></p>
             <div id="as-chat" class="as-chat" aria-live="polite">
               <p class="as-intro muted">Conte que aventura você quer: gênero, tom, quem você é, como começa. O assistente pergunta o que faltar, escolhe o modelo e o preset do narrador e preenche o formulário para você revisar.</p>
               <div class="as-chips">
@@ -156,6 +163,11 @@
             <p class="as-actions">
               <button type="button" class="small-btn" id="as-reset">Recomeçar a conversa</button>
             </p>
+            <!-- Depuração: a instrução e a conversa que o modelo recebe (GET /api/assistant/preview). -->
+            <details id="as-prompt" class="as-prompt">
+              <summary>O que o assistente recebe agora</summary>
+              <div class="as-prompt-body"></div>
+            </details>
           </section>
 
           <div id="nm-manual">
@@ -213,6 +225,8 @@
               </label>
             </div>
             <p class="muted small" id="nm-hint"></p>
+            <!-- Guia do preset (o mesmo que o assistente lê): para que serve e quando evitar. -->
+            <p class="muted small preset-guide" id="nm-preset-guide"></p>
             <!-- Só narradores de chat leem a instrução de sistema. Vem do preset; enviada
                  só se o jogador mudar (system_prompt_changed). -->
             <label id="nm-system-label" hidden>Instrução do narrador <small>System prompt: postura, estilo, tamanho e regras do narrador. Vem do preset; edite se quiser outro narrador.</small>
@@ -423,6 +437,7 @@
                   <button type="button" id="btn-apply-preset">Aplicar preset</button>
                 </span>
               </label>
+              <p class="muted small preset-guide" id="preset-apply-guide"></p>
             </fieldset>
             <fieldset>
               <legend>Idioma da partida</legend>

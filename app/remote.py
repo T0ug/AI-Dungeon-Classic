@@ -429,7 +429,8 @@ _REMOTE_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = tuple(
         ("GET", r"/"),
         ("GET", r"/(favicon\.ico|icon\.png)"),
         ("GET", r"/static/.+"),
-        ("GET", r"/api/(status|live|translate-live|backends|presets|scenarios|translators|models|remote-client|sync|assistant-live)"),
+        ("GET", r"/api/(status|live|translate-live|backends|presets|scenarios|translators|models|remote-client|sync"
+                r"|assistant-live|assistant/preview)"),
         ("POST", r"/api/(scenarios/compose|translate|stop|assistant/stop|assistant/drafts)"),
         # assistente de aventura: conversa de criação (rascunho) e da aventura
         ("GET DELETE", rf"/api/assistant/drafts/{_ID}"),

@@ -414,8 +414,9 @@ PRESET_LABELS = {
 # de partida. Um item por preset de PRESETS (um teste confere).
 PRESET_GUIDE: dict[str, dict[str, str]] = {
     "qwen35_narrative": {
-        "para": "Narradores de chat locais pequenos, de 2B a 4B (Qwen 3.5, Llama 3.2, Gemma e outros). "
-                "Na experiência do dono do jogo, é o que melhor funciona com esses modelos.",
+        # O mesmo texto aparece embaixo do seletor de preset: escrito para o jogador também.
+        "para": "Narradores de chat locais pequenos, de 2B a 4B (Qwen 3.5, Llama 3.2, Gemma e outros): é o que "
+                "melhor funciona com esses modelos.",
         "faz": "Instrução de narrador detalhada, um parágrafo curto por turno (até 150 tokens, 40 a 70 palavras), "
                "contexto de 16k com até 100 turnos, Strict Player Agency que gera de novo quando o modelo decide "
                "pelo jogador. Funciona em inglês e em português direto.",

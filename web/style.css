@@ -441,6 +441,36 @@ dialog label.check input { margin-top: 0.15rem; }
 .ap-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.3rem; }
 .ap-note { flex-basis: 100%; }
 .as-actions { margin: 0.5rem 0 0; }
+/* Depuração do assistente: a resposta bruta, as correções e os tokens, fechada por padrão;
+   e "O que o assistente recebe agora" (a instrução e a conversa da próxima mensagem). */
+.as-usage { align-self: flex-start; margin: -0.35rem 0 0; color: var(--muted); font-family: var(--mono); font-size: 0.72rem; }
+.as-debug { align-self: stretch; margin-top: -0.35rem; font-family: var(--mono); font-size: 0.75rem; color: var(--muted); }
+.as-debug summary, .as-prompt summary { cursor: pointer; width: fit-content; }
+.as-debug-title { margin: 0.5rem 0 0.2rem; color: var(--text); }
+.as-debug-text { margin: 0.3rem 0; }
+.as-debug-errors { margin: 0.2rem 0 0; padding-left: 1.1rem; color: var(--text-strong); }
+.as-debug pre, .as-prompt pre {
+  margin: 0 0 0.3rem;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.35rem 0.5rem;
+  border-left: 2px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--text);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.as-prompt { margin: 0.8rem 0 0; font-family: var(--mono); font-size: 0.75rem; color: var(--muted); }
+.as-prompt-body { margin-top: 0.3rem; }
+.as-cost { margin: 0 0 0.5rem; }
+/* Guia do preset embaixo dos seletores (Nova aventura e Configurações). */
+.preset-guide { margin: 0.35rem 0 0; }
+.preset-guide:empty { display: none; }
+.settings .preset-guide { grid-column: 1 / -1; margin: -0.2rem 0 0; }
 .nm-from-ai { margin: 0 0 0.9rem; }
 @container (max-width: 25rem) {
   .as-card-body { grid-template-columns: 1fr; }
@@ -982,6 +1012,7 @@ label.remote-switch { font-size: 0.85rem; color: var(--text-strong); margin: 0.2
   .button-link { display: inline-flex; align-items: center; }
   button:active:not(:disabled), .button-link:active { background: rgba(219, 168, 74, 0.12); border-color: var(--accent-dim); }
   label.check, label.radio { min-height: 44px; }
+  .as-debug summary, .as-prompt summary { min-height: 44px; padding-block: 0.7rem; box-sizing: border-box; }
   input[type="checkbox"], input[type="radio"] { width: 1.25rem; height: 1.25rem; }
   .load-list button.del-btn { min-width: 44px; padding-inline: 0.8rem; }
   .story:not(.editing) [data-passage]:active, .story:not(.editing) [data-original]:active { background: rgba(219, 168, 74, 0.08); }

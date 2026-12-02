@@ -28,6 +28,8 @@ from .backends import (
     OpenAICompatClient,
 )
 from .config import (
+    CHAT_BACKENDS,
+    PRESET_GUIDE,
     PRESET_LABELS,
     PRESETS,
     PROJECT_ROOT,
@@ -52,8 +54,10 @@ from .assistant import (
     CatalogModel,
     ProposalError,
     StaleProposal,
+    assistant_inference,
     assistant_model_problem,
     creation_to_new_story,
+    estimate_tokens,
     find_message,
     get_value,
     history_budget,
@@ -277,14 +281,18 @@ class LiveFeed:
         self.story_id: str | None = None
         self.active = False
         self.think = False
+        # Backend do narrador: com o Ollama ocupado narrando, o assistente no mesmo
+        # Ollama pode esperar na fila (GET /api/assistant-live avisa).
+        self.backend: str | None = None
         self.attempts: list[dict[str, str]] = []
         # Ação da geração em andamento, para a página mostrá-la na história.
         self.action: dict | None = None
 
-    def begin(self, story_id: str, think: bool) -> None:
+    def begin(self, story_id: str, think: bool, backend: str | None = None) -> None:
         with self._lock:
             self.version += 1
             self.story_id, self.active, self.think, self.attempts = story_id, True, think, []
+            self.backend = backend
             self.action = None
 
     def end(self) -> None:
@@ -700,7 +708,7 @@ def create_app(
         """Roda a geração; se o Ollama sumiu (por exemplo, o outro programa que o
         mantinha aberto foi fechado), inicia um e tenta de novo uma vez.
         O raciocínio e a narração em andamento vão para o painel (GET /api/live)."""
-        live.begin(story.id, story.settings.inference.think)
+        live.begin(story.id, story.settings.inference.think, story.backend)
         try:
             try:
                 return operation()
@@ -709,7 +717,7 @@ def create_app(
                     raise
                 if ollama_manager.ensure_running() not in ("external", "system", "bundled"):
                     raise
-                live.begin(story.id, story.settings.inference.think)  # a tentativa que falhou sai do painel
+                live.begin(story.id, story.settings.inference.think, story.backend)  # a tentativa que falhou sai do painel
                 return operation()
         finally:
             live.end()
@@ -927,7 +935,10 @@ def create_app(
     @app.get("/api/presets")
     def presets(model: str | None = None, backend: str = "ollama"):
         return {
-            "presets": [{"id": k, "label": PRESET_LABELS.get(k, k), "settings": v} for k, v in PRESETS.items()],
+            # guide: para que serve, o que faz e quando evitar (o mesmo texto que o assistente lê),
+            # mostrado embaixo dos seletores de preset.
+            "presets": [{"id": k, "label": PRESET_LABELS.get(k, k), "settings": v, "guide": PRESET_GUIDE.get(k, {})}
+                        for k, v in PRESETS.items()],
             "suggested": suggest_preset(model or "", backend) if (model or backend != "ollama") else "classic_2019",
         }
 
@@ -1295,6 +1306,29 @@ def create_app(
         if problem:
             raise HTTPException(400, problem)
 
+    def assistant_num_ctx(story: Story | None, backend_id: str, model: str) -> int | None:
+        """Mesmo modelo do narrador no Ollama: mesmo contexto, senão o Ollama recarrega
+        o modelo a cada troca entre narrador e assistente (ver assistant_inference)."""
+        if (story is not None and backend_id == "ollama" and story.backend == "ollama"
+                and story.model == model):
+            return max(story.settings.inference.num_ctx, 4096)
+        return None
+
+    def assistant_request(kind: str, catalog: Catalog, story: Story | None, conversation: dict,
+                          backend_id: str, model: str) -> tuple[str, list[dict[str, str]], int | None]:
+        """Instrução, conversa que cabe e contexto do Ollama de uma resposta do
+        assistente. A resposta e a Depuração (GET /api/assistant/preview) usam a mesma conta."""
+        report = None
+        if story is not None:
+            try:
+                report = engine.context_report(story)
+            except Exception:  # noqa: BLE001 - sem o relatório, o assistente ainda vê os campos
+                logging.getLogger(__name__).warning("relatório de contexto indisponível", exc_info=True)
+        system = build_system_prompt(kind, catalog, story, report)
+        num_ctx = assistant_num_ctx(story, backend_id, model)
+        history = history_for_model(conversation, history_budget(backend_id, system, num_ctx))
+        return system, history, num_ctx
+
     def converse(key: str, kind: str, text: str, load, save, story: Story | None = None) -> dict:
         """Uma pergunta do jogador e a resposta do assistente, gravadas na conversa."""
         catalog = assistant_catalog()
@@ -1306,19 +1340,7 @@ def create_app(
                 trim_conversation(conversation)
                 save(conversation)
             backend_id, model = conversation["backend"], conversation["model"]
-            report = None
-            if story is not None:
-                try:
-                    report = engine.context_report(story)
-                except Exception:  # noqa: BLE001 - sem o relatório, o assistente ainda vê os campos
-                    logging.getLogger(__name__).warning("relatório de contexto indisponível", exc_info=True)
-            system = build_system_prompt(kind, catalog, story, report)
-            # Mesmo modelo do narrador no Ollama: mesmo contexto, senão o Ollama recarrega
-            # o modelo a cada troca entre narrador e assistente (ver assistant_inference).
-            num_ctx = None
-            if (story is not None and backend_id == "ollama" and story.backend == "ollama"
-                    and story.model == model):
-                num_ctx = max(story.settings.inference.num_ctx, 4096)
+            system, history, num_ctx = assistant_request(kind, catalog, story, conversation, backend_id, model)
             if kind == "criacao":
                 def validate(data):
                     proposal = validate_creation(data, catalog)
@@ -1327,9 +1349,8 @@ def create_app(
             else:
                 def validate(data):
                     return validate_adjustment(data, story)
-            stop = afeed.begin(key)
+            stop = afeed.begin(key, backend_id)
             try:
-                history = history_for_model(conversation, history_budget(backend_id, system, num_ctx))
                 reply = run_reply(backends[backend_id], backend_id, model, system, history, validate,
                                   stop=stop, on_piece=lambda piece: afeed.add(key, piece), num_ctx=num_ctx)
                 answer = reply.message
@@ -1540,9 +1561,47 @@ def create_app(
 
     @app.get("/api/assistant-live")
     def assistant_live(key: str = Query(max_length=64), v: int = -1):
-        if v == afeed.version:
+        waiting = afeed.waiting_backend(key)
+        # Esperando a primeira palavra, a resposta vai inteira a cada consulta (é pequena):
+        # a fila pode mudar sem a versão do texto mudar.
+        if v == afeed.version and waiting is None:
             return {"version": v, "unchanged": True}
-        return afeed.snapshot(key)
+        snapshot = afeed.snapshot(key)
+        # Assistente e narração no mesmo Ollama: sem OLLAMA_NUM_PARALLEL, o Ollama atende
+        # um pedido por vez, e o assistente só começa quando a narração terminar.
+        snapshot["queued"] = waiting == "ollama" and live.active and live.backend == "ollama"
+        return snapshot
+
+    @app.get("/api/assistant/preview")
+    def assistant_preview(backend: str = Query(max_length=40), model: str = Query("", max_length=200),
+                          story_id: str | None = Query(None, max_length=64),
+                          draft_id: str | None = Query(None, max_length=64), full: bool = True):
+        """O que o assistente recebe agora, sem chamar o modelo: a instrução, a conversa
+        que cabe e a estimativa de tokens. É a Depuração do assistente e o aviso de
+        custo dos assistentes por API. Com story_id, a instrução de ajuste daquela
+        aventura; sem, a de criação (com draft_id, com a conversa do rascunho)."""
+        if backend not in backends:
+            raise HTTPException(400, f"Backend desconhecido: {backend}")
+        model = model.strip()
+        story = storage.load(story_id) if story_id else None
+        if story is not None:
+            conversation = storage.load_assistant(story.id) or new_conversation(backend, model)
+        else:
+            conversation = (storage.load_draft(draft_id) if draft_id else None) or new_conversation(backend, model)
+        kind = "ajuste" if story is not None else "criacao"
+        system, history, num_ctx = assistant_request(kind, assistant_catalog(), story, conversation, backend, model)
+        inference = assistant_inference(backend, num_ctx)
+        tokens = {"system": estimate_tokens(len(system)),
+                  "history": estimate_tokens(sum(len(m["content"]) for m in history)),
+                  "reply_max": inference.num_predict,
+                  "context": inference.num_ctx if backend == "ollama" else None}
+        tokens["total"] = tokens["system"] + tokens["history"]
+        out = {"kind": kind, "backend": backend, "model": model, "api": backend in CHAT_BACKENDS,
+               "tokens": tokens, "messages_sent": len(history)}
+        if full:
+            out["system"] = system
+            out["messages"] = history
+        return out
 
     @app.post("/api/assistant/stop")
     def assistant_stop(body: AssistantStopIn):

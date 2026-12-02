@@ -135,6 +135,8 @@ def story_state_text(story, report: dict[str, Any] | None) -> str:
         f"- Parâmetros: temperature {settings.inference.temperature:g}, top_p {settings.inference.top_p:g}, "
         f"repeat_penalty {settings.inference.repeat_penalty:g}, num_predict {settings.inference.num_predict}, "
         f"min_words {settings.generation.min_words}, player_agency {settings.generation.player_agency}.",
+        f"- Contexto do narrador: {settings.inference.num_ctx} tokens; inference.num_predict precisa ficar abaixo "
+        f"de {settings.inference.num_ctx // 2}.",
         "",
         "Contexto permanente:", _cut(story.context) or "(vazio)",
         "", "Memória:", _cut(story.memory) or "(vazia)",

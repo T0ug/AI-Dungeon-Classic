@@ -34,6 +34,8 @@ const STORY_KEY = "aidc.storyId";
 const ORIGINAL_KEY = "aidc.showOriginal";
 const CUSTOM = "__custom__";
 const CHAT_CAPABLE = new Set(["ollama", "openai", "anthropic", "9router"]);
+// Provedores que cobram por token (CHAT_BACKENDS no servidor).
+const API_BACKENDS = new Set(["openai", "anthropic", "9router"]);
 const $ = (id) => document.getElementById(id);
 const storyEl = $("story");
 const input = $("input");
@@ -1546,6 +1548,7 @@ async function loadMeta(refresh = false) {
     fillOptions(select, state.presets.map((p) => [p.id, p.label]));
     if (value) select.value = value;
   });
+  refreshPresetGuides();
   fillQuickbar();
 }
 
@@ -2143,6 +2146,25 @@ function syncNarratorPrompt() {
   $("nm-system-label").hidden = !chat;
   $("nm-system-actions").hidden = !chat || !changed;
   if (!changed) form.elements.system_prompt.value = presetSystemPrompt(form.elements.preset.value);
+  refreshPresetGuides();
+}
+
+function lowerFirst(text) {
+  return text ? text.charAt(0).toLowerCase() + text.slice(1) : "";
+}
+
+// Guia do preset (PRESET_GUIDE no servidor, o mesmo texto que o assistente lê): para
+// que serve e quando evitar, embaixo dos seletores de preset.
+function presetGuideText(id, presets) {
+  const preset = (presets || []).find((p) => p.id === id);
+  const guide = (preset && preset.guide) || {};
+  if (!guide.para) return "";
+  return `Para ${lowerFirst(guide.para)}${guide.evite ? ` Evite ${lowerFirst(guide.evite)}` : ""}`;
+}
+
+function refreshPresetGuides() {
+  $("nm-preset-guide").textContent = presetGuideText($("new-form").elements.preset.value, state.presets);
+  $("preset-apply-guide").textContent = presetGuideText($("preset-apply-select").value, state.presets);
 }
 
 function onNewBackendChange() {
@@ -2399,7 +2421,7 @@ function setNewMode(mode) {
   $("nm-manual-actions").hidden = mode !== "manual";
   if (mode === "ai") {
     fillAssistantModels();
-    restoreAssistantDraft();
+    restoreAssistantDraft().then(() => refreshAssistantCost("creation"));
   }
 }
 
@@ -2462,14 +2484,14 @@ function renderAssistant() {
   const draft = state.assist.draft;
   const messages = (draft && draft.messages) || [];
   const chat = $("as-chat");
-  chat.querySelectorAll(".as-msg").forEach((n) => n.remove());
+  chat.querySelectorAll(".as-msg, .as-usage, .as-debug").forEach((n) => n.remove());
   chat.querySelector(".as-intro").hidden = messages.length > 0;
   chat.querySelector(".as-chips").hidden = messages.length > 0;
   for (const m of messages) {
     if (m.role !== "user" && m.role !== "assistant") continue;
     const node = el("div", `as-msg ${m.role}`, m.content);
     if (m.proposal) node.append(el("span", "as-tag", "proposta"));
-    chat.append(node);
+    chat.append(node, ...assistantExtras(m));
   }
   const latest = [...messages].reverse().find((m) => m.proposal);
   renderAssistantCard(latest ? latest.proposal : null);
@@ -2535,8 +2557,10 @@ function clearAssistantDraft() {
   form.elements.assistant_params.value = "";
   $("nm-from-ai").hidden = true;
   $("nm-params").hidden = true;
+  $("as-prompt").open = false; // era a instrução da conversa que acabou
   showAssistantError("");
   renderAssistant();
+  refreshAssistantCost("creation");
 }
 
 async function sendAssistantMessage(given) {
@@ -2583,6 +2607,8 @@ async function sendAssistantMessage(given) {
     creationLive.stop();
     renderAssistant();
     $("as-input").scrollIntoView({ block: "nearest" });
+    refreshAssistantCost("creation"); // a conversa cresceu
+    loadAssistantPrompt("creation");
   }
 }
 
@@ -2598,7 +2624,7 @@ function assistantLivePoller(boxId, visible = () => true) {
       if (!data.unchanged && live.timer) {
         live.version = data.version;
         const box = $(boxId);
-        box.textContent = data.text || "o assistente está pensando…";
+        box.textContent = liveBoxText(data);
         if (data.note) box.append(el("span", "as-note", ` (${data.note})`));
         box.hidden = !visible();
       }
@@ -2653,7 +2679,7 @@ async function resetAssistantConversation() {
 // o Aplicar muda a aventura (e espera a narração terminar), e Desfazer volta.
 
 state.assistantConv = null; // conversa do assistente da aventura aberta (payload.assistant)
-state.ap = { replying: false, pending: null, storyId: null, signature: "" };
+state.ap = { replying: false, pending: null, storyId: null, signature: "", shownStory: null, shownModel: null };
 
 const ASSIST_FIELD_LABELS = {
   title: "Título", context: "Contexto permanente", memory: "Memória", opening: "Abertura",
@@ -2752,10 +2778,38 @@ function fillPanelModels() {
   const narrator = story ? { backend: story.backend, model: story.model } : null;
   const options = assistantModelOptions(state.backends, narrator);
   const conv = state.assistantConv;
-  const wanted = conv ? `${conv.backend}|${conv.model}` : select.value || localStorage.getItem(ASSIST_MODEL_KEY);
+  const convValue = conv ? `${conv.backend}|${conv.model}` : "";
+  // Fechar e abrir o painel não desfaz a escolha feita no seletor e ainda não usada.
+  const kept = convValue && state.ap.shownModel === panelConvKey() ? select.value : "";
+  const wanted = kept || convValue || select.value || localStorage.getItem(ASSIST_MODEL_KEY);
   fillOptions(select, options.length ? options.map((o) => [o.value, o.label]) : [["", "nenhum modelo de chat disponível", true]]);
   if (wanted && options.some((o) => o.value === wanted)) select.value = wanted;
   updatePanelHint();
+}
+
+// A aventura e o modelo que a conversa dela usa.
+function panelConvKey() {
+  const conv = state.assistantConv;
+  return conv && state.story ? `${state.story.id}|${conv.backend}|${conv.model}` : null;
+}
+
+// O seletor volta para o modelo da conversa só quando ela muda: outra aventura aberta,
+// ou outro aparelho trocou o modelo. Redesenhar o painel (a narração começou, chegou
+// uma sincronização) não pode desfazer a escolha que o jogador fez e ainda não usou:
+// a próxima mensagem iria para o modelo antigo, talvez uma API que cobra.
+function syncPanelModel() {
+  const key = panelConvKey();
+  if (!key || key === state.ap.shownModel) return;
+  state.ap.shownModel = key;
+  const conv = state.assistantConv;
+  const value = `${conv.backend}|${conv.model}`;
+  const select = $("ap-model");
+  if (select.value === value || ![...select.options].some((o) => o.value === value)) return;
+  select.value = value;
+  updatePanelHint();
+  if ($("assistant-panel").hidden) return; // abrir o painel refaz a estimativa
+  refreshAssistantCost("panel");
+  loadAssistantPrompt("panel");
 }
 
 function panelChoice() {
@@ -2778,10 +2832,17 @@ function renderAssistantPanel() {
   $("ap-empty").hidden = has;
   $("ap-body").hidden = !has;
   if (!has) return;
+  if (state.ap.shownStory !== state.story.id) {
+    // Outra aventura: a instrução aberta e a estimativa de custo eram da anterior.
+    state.ap.shownStory = state.story.id;
+    $("ap-prompt").open = false;
+    $("ap-cost").hidden = true;
+    if (!$("assistant-panel").hidden) refreshAssistantCost("panel");
+  }
   const here = state.ap.storyId === state.story.id; // a resposta em andamento é desta aventura?
   const replyingHere = state.ap.replying && here;
   const chat = $("ap-chat");
-  chat.querySelectorAll(".as-msg, .ap-proposal").forEach((n) => n.remove());
+  chat.querySelectorAll(".as-msg, .ap-proposal, .as-usage, .as-debug").forEach((n) => n.remove());
   const messages = (state.assistantConv && state.assistantConv.messages) || [];
   // A pergunta já gravada no servidor (a sincronização trouxe) não aparece duas vezes.
   const last = messages[messages.length - 1];
@@ -2793,16 +2854,9 @@ function renderAssistantPanel() {
     if (m.role !== "user" && m.role !== "assistant") continue;
     chat.append(el("div", `as-msg ${m.role}`, m.content));
     if (m.proposal && m.proposal.tipo === "ajuste") chat.append(proposalCard(m));
+    chat.append(...assistantExtras(m));
   }
-  // Outra aventura aberta com o painel à vista: o seletor mostra o modelo da conversa dela.
-  const conv = state.assistantConv;
-  if (conv && !replyingHere) {
-    const value = `${conv.backend}|${conv.model}`;
-    if ([...$("ap-model").options].some((o) => o.value === value) && $("ap-model").value !== value) {
-      $("ap-model").value = value;
-      updatePanelHint();
-    }
-  }
+  if (!replyingHere) syncPanelModel();
   const send = $("ap-send");
   send.textContent = replyingHere ? "Parar" : "Enviar";
   send.classList.toggle("stop", replyingHere);
@@ -2878,6 +2932,8 @@ async function sendPanelMessage(given) {
     panelLive.stop();
     renderAssistantPanel();
     scrollAssistantPanel();
+    refreshAssistantCost("panel"); // a conversa cresceu
+    loadAssistantPrompt("panel");
   }
 }
 
@@ -2921,6 +2977,195 @@ async function discardProposal(messageId) {
     showPanelError(err.message);
   }
   renderAssistantPanel();
+}
+
+// ---- assistente de aventura: Depuração, custo por API e fila do Ollama -----------
+// Cada resposta guarda a saída bruta do modelo, as correções automáticas da proposta
+// e os tokens (run_reply em app/assistant.py); a página mostra isso numa Depuração
+// fechada embaixo da resposta. "O que o assistente recebe agora" pede ao servidor a
+// instrução e a conversa da próxima mensagem (GET /api/assistant/preview), que
+// também dá a estimativa de custo dos assistentes por API.
+
+const ASSIST_QUEUED_TEXT = "na fila do Ollama: com uma narração em andamento, o assistente pode começar só quando ela terminar…";
+state.debugOpen = new Set(); // Depurações abertas: o chat é redesenhado inteiro a cada mudança
+state.costSeq = { creation: 0, panel: 0 };
+state.costTimer = { creation: null, panel: null };
+
+// 410 → "410"; 1500 → "1,5 mil"; 6000 → "6 mil"; 12500 → "13 mil".
+function formatTokens(n) {
+  if (n === null || n === undefined || Number.isNaN(n)) return "?";
+  if (n < 1000) return String(Math.round(n));
+  const k = n / 1000;
+  return `${(k < 10 ? k.toFixed(1).replace(/\.0$/, "") : String(Math.round(k))).replace(".", ",")} mil`;
+}
+
+// Texto da caixa ao vivo antes da primeira palavra: pensando, ou na fila atrás da narração.
+function liveBoxText(data) {
+  if (data.text) return data.text;
+  return data.queued ? ASSIST_QUEUED_TEXT : "o assistente está pensando…";
+}
+
+// Tokens de uma resposta (todas as chamadas, correções incluídas).
+function usageText(usage) {
+  if (!usage) return "";
+  const calls = usage.calls > 1 ? ` em ${usage.calls} chamadas` : "";
+  const how = usage.estimated ? "estimativa pelo tamanho do texto" : "contagem do modelo";
+  return `${formatTokens(usage.prompt)} tokens enviados e ${formatTokens(usage.completion)} recebidos${calls} (${how}).`;
+}
+
+// A linha à vista embaixo da resposta, só com assistente por API (que cobra por token).
+function usageLine(m) {
+  const usage = m && m.usage;
+  if (!usage || !API_BACKENDS.has(usage.backend)) return "";
+  return `${usage.estimated ? "≈ " : ""}${formatTokens(usage.prompt)} tokens enviados e ${formatTokens(usage.completion)} recebidos`;
+}
+
+// O que a Depuração de uma resposta mostra, em ordem: a primeira resposta (quando a
+// correção mudou o bloco), cada correção automática (os erros e a resposta do
+// modelo), a resposta bruta final, a proposta recusada e os tokens.
+function assistantDebugSections(m) {
+  const sections = [];
+  if (m.first_raw) sections.push({ title: "Primeira resposta do modelo (bruta)", pre: m.first_raw });
+  let round = 0;
+  for (const item of m.debug || []) {
+    if (item.role === "user") {
+      round += 1;
+      const errors = item.errors && item.errors.length ? item.errors : [item.content];
+      sections.push({ title: `Correção automática ${round}: o jogo devolveu estes erros ao modelo`, list: errors });
+    } else {
+      sections.push({ title: `Resposta à correção ${round} (bruta)`, pre: item.content || "(vazia)" });
+    }
+  }
+  if (m.raw) {
+    sections.push({ title: m.first_raw ? "Resposta final, com o bloco corrigido (bruta)" : "Resposta do modelo (bruta)", pre: m.raw });
+  }
+  if (m.proposal_error) sections.push({ title: "Proposta recusada depois das correções", list: m.proposal_error });
+  if (m.usage) sections.push({ title: "Tokens", text: usageText(m.usage) });
+  return sections;
+}
+
+function assistantDebugSummary(m) {
+  const rounds = (m.debug || []).filter((item) => item.role === "user").length;
+  let label = "Depuração";
+  if (rounds) label += ` · ${rounds} ${rounds === 1 ? "correção" : "correções"}`;
+  if (m.proposal_error) label += " · proposta recusada";
+  return label;
+}
+
+function assistantDebugNode(m) {
+  const details = el("details", "as-debug");
+  details.open = state.debugOpen.has(m.id);
+  details.addEventListener("toggle", () => {
+    if (details.open) state.debugOpen.add(m.id);
+    else state.debugOpen.delete(m.id);
+  });
+  details.append(el("summary", "", assistantDebugSummary(m)));
+  for (const section of assistantDebugSections(m)) {
+    details.append(el("p", "as-debug-title", section.title));
+    if (section.pre !== undefined) details.append(el("pre", "", section.pre));
+    if (section.text) details.append(el("p", "as-debug-text", section.text));
+    if (section.list) {
+      const list = el("ul", "as-debug-errors");
+      for (const line of section.list) list.append(el("li", "", line));
+      details.append(list);
+    }
+  }
+  return details;
+}
+
+// Embaixo de uma resposta do modelo: os tokens (assistente por API) e a Depuração.
+// Respostas interrompidas ou que falharam não têm o que mostrar.
+function assistantExtras(m) {
+  if (m.role !== "assistant" || (!m.raw && !m.usage)) return [];
+  const nodes = [];
+  const line = usageLine(m);
+  if (line) nodes.push(el("p", "as-usage", line));
+  nodes.push(assistantDebugNode(m));
+  return nodes;
+}
+
+function costText(tokens) {
+  return `Assistente por API: cada mensagem envia ≈ ${formatTokens(tokens.total)} tokens (a instrução do assistente `
+    + `e a conversa) e recebe até ${formatTokens(tokens.reply_max)}. O provedor cobra por token.`;
+}
+
+// Parâmetros de GET /api/assistant/preview: criação ("creation") ou painel ("panel").
+function previewQuery(kind, full) {
+  const panel = kind === "panel";
+  const choice = panel ? panelChoice() : assistantChoice();
+  if (!choice) return null;
+  const params = new URLSearchParams({ backend: choice.backend, model: choice.model });
+  if (!full) params.set("full", "0");
+  if (panel) {
+    if (!state.story || !state.story.id) return null;
+    params.set("story_id", state.story.id);
+  } else if (state.assist.draft) {
+    params.set("draft_id", state.assist.draft.id);
+  }
+  return params;
+}
+
+// Com assistente por API, a instrução inteira vai em cada mensagem: a estimativa
+// fica à vista embaixo do seletor. Vários pedidos seguidos (abrir o painel e trocar
+// de aventura juntos) viram um só, e vale a resposta do último.
+function refreshAssistantCost(kind) {
+  clearTimeout(state.costTimer[kind]);
+  state.costTimer[kind] = setTimeout(async () => {
+    const panel = kind === "panel";
+    const box = $(panel ? "ap-cost" : "as-cost");
+    const choice = panel ? panelChoice() : assistantChoice();
+    const params = choice && API_BACKENDS.has(choice.backend) ? previewQuery(kind, false) : null;
+    const seq = ++state.costSeq[kind];
+    if (!params) {
+      box.hidden = true;
+      return;
+    }
+    try {
+      const out = await api("GET", `/api/assistant/preview?${params}`);
+      if (seq !== state.costSeq[kind]) return;
+      box.textContent = costText(out.tokens);
+      box.hidden = false;
+    } catch {
+      if (seq === state.costSeq[kind]) box.hidden = true; // sem a estimativa, a conversa segue igual
+    }
+  }, 50);
+}
+
+// "O que o assistente recebe agora": pedido quando o jogador abre a seção (e de novo
+// depois de cada resposta ou troca de modelo, se ela estiver aberta).
+async function loadAssistantPrompt(kind) {
+  const details = $(kind === "panel" ? "ap-prompt" : "as-prompt");
+  if (!details.open) return;
+  const body = details.querySelector(".as-prompt-body");
+  const params = previewQuery(kind, true);
+  if (!params) {
+    body.textContent = "Escolha o modelo do assistente.";
+    return;
+  }
+  body.textContent = "carregando…";
+  try {
+    const out = await api("GET", `/api/assistant/preview?${params}`);
+    body.replaceChildren(...promptPreviewNodes(out));
+  } catch (err) {
+    body.textContent = err.message;
+  }
+}
+
+function promptPreviewNodes(out) {
+  const t = out.tokens;
+  const context = t.context ? ` Contexto do Ollama: ${formatTokens(t.context)} tokens.` : "";
+  const n = out.messages.length;
+  const nodes = [
+    el("p", "as-debug-text", `≈ ${formatTokens(t.total)} tokens por mensagem: instrução ≈ ${formatTokens(t.system)}, `
+      + `conversa ≈ ${formatTokens(t.history)}. A resposta pode ter até ${formatTokens(t.reply_max)}.${context}`),
+    el("p", "as-debug-title", "Instrução do assistente (system prompt)"),
+    el("pre", "", out.system),
+    el("p", "as-debug-title", n ? `Conversa enviada (${n === 1 ? "1 mensagem" : `${n} mensagens`}, as mais recentes que cabem)`
+      : "Conversa enviada: nenhuma mensagem ainda"),
+  ];
+  for (const m of out.messages) nodes.push(el("pre", "", `${m.role === "user" ? "Jogador" : "Assistente"}: ${m.content}`));
+  nodes.push(el("p", "as-debug-text", "A sua próxima mensagem vai no fim da conversa."));
+  return nodes;
 }
 
 // ---- depuração --------------------------------------------------------------
@@ -3168,6 +3413,7 @@ function showView(view, { open = true } = {}) {
   } else if (view === "assistant-panel") {
     fillPanelModels();
     renderAssistantPanel();
+    refreshAssistantCost("panel");
   }
 }
 
@@ -3674,6 +3920,7 @@ function fillSettings() {
     else field.value = value ?? "";
   }
   $("preset-apply-select").value = story.settings.preset;
+  refreshPresetGuides();
   const tr = story.settings.translation || {};
   $("st-language-mode").value = languageMode(story.settings);
   fillPicker("st-model", story.backend, story.model);
@@ -4383,7 +4630,12 @@ function bind() {
   });
   // Painel Assistente (ajustes durante o jogo)
   $("btn-assistant").addEventListener("click", () => toggleView("assistant-panel"));
-  $("ap-model").addEventListener("change", updatePanelHint);
+  $("ap-model").addEventListener("change", () => {
+    updatePanelHint();
+    refreshAssistantCost("panel");
+    loadAssistantPrompt("panel");
+  });
+  $("ap-prompt").addEventListener("toggle", () => loadAssistantPrompt("panel"));
   $("ap-send").addEventListener("click", () => (state.ap.replying ? stopPanelReply() : sendPanelMessage()));
   $("ap-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -4401,7 +4653,13 @@ function bind() {
   });
   // Nova aventura → Com IA (assistente de aventura)
   document.querySelectorAll("[data-new-mode]").forEach((b) => b.addEventListener("click", () => setNewMode(b.dataset.newMode)));
-  $("as-model").addEventListener("change", updateAssistantHint);
+  $("as-model").addEventListener("change", () => {
+    updateAssistantHint();
+    refreshAssistantCost("creation");
+    loadAssistantPrompt("creation");
+  });
+  $("as-prompt").addEventListener("toggle", () => loadAssistantPrompt("creation"));
+  $("preset-apply-select").addEventListener("change", refreshPresetGuides);
   $("as-send").addEventListener("click", () => (state.assist.replying ? stopAssistantReply() : sendAssistantMessage()));
   $("as-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {

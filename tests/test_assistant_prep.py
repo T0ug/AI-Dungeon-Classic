@@ -139,6 +139,7 @@ const field = (value) => ({ value });
 const form = { elements: { preset: field('qwen35_narrative'), system_prompt: field(''), system_prompt_changed: field('') } };
 const nodes = { 'new-form': form, 'nm-system-label': { hidden: true }, 'nm-system-actions': { hidden: true } };
 const $ = (id) => nodes[id];
+function refreshPresetGuides() {}  // o guia do preset tem teste próprio (test_assistant_extras_ui.py)
 const snap = () => ({ label: nodes['nm-system-label'].hidden, reset: nodes['nm-system-actions'].hidden,
   text: form.elements.system_prompt.value });
 """, """

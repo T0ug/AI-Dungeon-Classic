@@ -13,6 +13,7 @@ dentro dos limites, e nada muda na aventura sem o jogador clicar em Aplicar.
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 from dataclasses import dataclass, field
@@ -218,6 +219,7 @@ def validate_adjustment(data: dict[str, Any], story) -> dict[str, Any]:
         raise ProposalError(errors + ['Coloque as mudanças em "campos": {"nome do campo": novo valor}.'])
     reasons = _reasons(data)
     chat = story.settings.prompt.mode == "chat"
+    num_ctx = story.settings.inference.num_ctx
     changes = []
     for name, value in fields.items():
         if name not in ADJUST_FIELDS:
@@ -233,6 +235,12 @@ def validate_adjustment(data: dict[str, Any], story) -> dict[str, Any]:
             value = _text(value, name, SYSTEM_PROMPT_LIMIT, errors)
         else:
             value = _param(name, value, errors)
+            # A mesma regra da criação: a resposta não pode comer metade do contexto, senão
+            # sobra pouco para a história (no Classic 2019, 600 de 1024 tokens).
+            if name == "inference.num_predict" and value is not None and value >= num_ctx // 2:
+                errors.append(f"inference.num_predict grande demais para o contexto desta aventura ({num_ctx} "
+                              f"tokens): use menos de {num_ctx // 2}.")
+                continue
         if value is None:
             continue
         before = get_value(story, name)
@@ -382,10 +390,18 @@ def message(role: str, content: str, **extra) -> dict[str, Any]:
 
 
 def trim_conversation(conversation: dict[str, Any]) -> None:
-    """Guarda as MAX_MESSAGES mais recentes (a conversa nunca cresce sem limite)."""
+    """Guarda as MAX_MESSAGES mais recentes (a conversa nunca cresce sem limite).
+
+    As mais antigas saem sem resumo: o modelo só vê as últimas que cabem, e o
+    resultado das decisões antigas já está nos campos da aventura, que ele recebe
+    inteiros. Os ajustes aplicados por elas saem junto: sem o cartão, não há
+    Desfazer para eles, e a lista também não cresce sem limite."""
     messages = conversation.get("messages") or []
     if len(messages) > MAX_MESSAGES:
         conversation["messages"] = messages[-MAX_MESSAGES:]
+        kept = {item.get("id") for item in conversation["messages"]}
+        if conversation.get("applied"):
+            conversation["applied"] = [e for e in conversation["applied"] if e.get("message_id") in kept]
 
 
 def history_for_model(conversation: dict[str, Any], max_chars: int = HISTORY_CHARS) -> list[dict[str, str]]:
@@ -421,6 +437,11 @@ def find_message(conversation: dict[str, Any], message_id: str) -> dict[str, Any
 ASSISTANT_NUM_CTX = 8192  # contexto do assistente no Ollama (APIs: o do modelo)
 ASSISTANT_NUM_PREDICT = 1500  # uma proposta de aventura inteira cabe com folga
 CHARS_PER_TOKEN = 3.0  # estimativa conservadora (português e JSON gastam mais tokens)
+
+
+def estimate_tokens(chars: int) -> int:
+    """Tokens de um texto pelo tamanho (sem o tokenizador do modelo; arredonda para cima)."""
+    return math.ceil(max(chars, 0) / CHARS_PER_TOKEN)
 
 
 def assistant_inference(backend: str, num_ctx: int | None = None) -> InferenceSettings:
@@ -468,12 +489,21 @@ class AssistantFeed:
         self._items: dict[str, dict[str, Any]] = {}
         self._stops: dict[str, threading.Event] = {}
 
-    def begin(self, key: str) -> threading.Event:
+    def begin(self, key: str, backend: str = "") -> threading.Event:
         with self._lock:
             self.version += 1
-            self._items[key] = {"active": True, "text": "", "note": ""}
+            self._items[key] = {"active": True, "text": "", "note": "", "backend": backend}
             stop = self._stops[key] = threading.Event()
             return stop
+
+    def waiting_backend(self, key: str) -> str | None:
+        """O backend de uma resposta que já começou e ainda não escreveu nada; None
+        fora disso. É quando a página avisa da fila do Ollama (GET /api/assistant-live)."""
+        with self._lock:
+            item = self._items.get(key)
+            if item is not None and item["active"] and not item["text"] and not item["note"]:
+                return item.get("backend") or ""
+            return None
 
     def add(self, key: str, piece: str) -> None:
         with self._lock:
@@ -532,9 +562,15 @@ def run_reply(backend, backend_id: str, model: str, system: str, history: list[d
 
     Proposta inválida volta para o modelo com os erros (no máximo CORRECTION_TRIES
     vezes); se ainda falhar, a conversa segue sem proposta e o erro fica na mensagem.
+
+    A mensagem guarda, para a Depuração: raw (a resposta bruta; depois de uma
+    correção, com o bloco corrigido no lugar), first_raw (a primeira resposta, quando
+    a correção a mudou) e usage (tokens enviados e recebidos em todas as chamadas,
+    contados pelo backend ou estimados pelo tamanho quando ele não informa).
     """
     inference = assistant_inference(backend_id, num_ctx)
     streaming = getattr(backend, "supports_stream", False)
+    usage: dict[str, Any] = {"prompt": 0, "completion": 0, "calls": 0, "estimated": False, "backend": backend_id}
 
     def ask(messages: list[dict[str, str]]) -> str:
         kwargs = {}
@@ -548,10 +584,22 @@ def run_reply(backend, backend_id: str, model: str, system: str, history: list[d
         result = backend.complete_chat(system, messages, model, inference, seed, **kwargs)
         if stop is not None and stop.is_set():
             raise AssistantStopped()
-        return result.text or ""
+        text = result.text or ""
+        usage["calls"] += 1
+        sent = result.prompt_tokens
+        if sent is None:
+            sent = estimate_tokens(len(system) + sum(len(m.get("content") or "") for m in messages))
+        received = result.generated_tokens
+        if received is None:
+            received = estimate_tokens(len(text))
+        usage["estimated"] = usage["estimated"] or result.prompt_tokens is None or result.generated_tokens is None
+        usage["prompt"] += sent
+        usage["completion"] += received
+        return text
 
     messages = list(history)
     raw = ask(messages)
+    first_raw = raw
     visible, block = split_reply(raw)
     hidden: list[dict[str, Any]] = []
     proposal = None
@@ -581,7 +629,9 @@ def run_reply(backend, backend_id: str, model: str, system: str, history: list[d
                 raw = _replace_block(raw, raw_fix)  # o histórico guarda a versão corrigida
     if not visible and proposal is not None:
         visible = "Montei a proposta abaixo."
-    extra: dict[str, Any] = {"raw": raw}
+    extra: dict[str, Any] = {"raw": raw, "usage": usage}
+    if raw != first_raw:
+        extra["first_raw"] = first_raw  # o bloco original, antes da correção
     if proposal is not None:
         extra.update(proposal=proposal, status="nova")
     elif error:
